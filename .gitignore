@@ -1,5 +1,6 @@
 .*
 !.github/
+!.sbtopts
 !.scalafix.conf
 !.scalafmt.conf
 

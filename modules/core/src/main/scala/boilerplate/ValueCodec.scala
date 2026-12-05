@@ -20,6 +20,8 @@
  */
 package boilerplate
 
+import scala.annotation.nowarn
+
 /** Scalar wire-text codec: the one `String <-> A` seam for path captures, query parameters, header
   * values, form fields, environment variables, and command arguments. Body payloads, with their
   * streams and media types, are a downstream concern, and decoding is pure - effectful or streaming
@@ -57,6 +59,9 @@ object ValueCodec:
   /** [[boilerplate.ValueCodec ValueCodec]] with the `Error` member made precise - the form every
     * seam that hands codecs onward should name, so exhaustive branching survives the crossing.
     */
+  // Scala 3.9.0 reports the refinement's `Error` member as a type parameter shadowing
+  // `scala.Error`, a false positive (the parameter is `E`); remove once a compiler release does not.
+  @nowarn("id=E226")
   type Aux[A, E <: Throwable] = ValueCodec[A] { type Error = E }
 
   /** Decode failure for scalars with no richer error family. The message names the violated

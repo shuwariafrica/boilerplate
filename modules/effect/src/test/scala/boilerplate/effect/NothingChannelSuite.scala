@@ -39,7 +39,7 @@ class NothingChannelSuite extends CatsEffectSuite:
   private val absurd: Nothing => Nothing = identity
 
   private def propagates[A](eff: UEff[A]): IO[Unit] =
-    eff.absolve.attempt.map(r => assert(r.isLeft, s"defect not propagated: $r"))
+    eff.absolve.attempt.map(r => assert(r.isLeft, s"defect not propagated: ${r.toString}"))
 
   // Abstract-`E` generic code must still resolve the observers: the `Nothing` overloads must not
   // make them ambiguous when `E` is a type parameter (only `E` statically `Nothing` selects them).
@@ -50,7 +50,7 @@ class NothingChannelSuite extends CatsEffectSuite:
     val _ = eff.catchAll(Eff.fail(_))
     val _ = eff.mapError(identity)
     val _ = eff.fold(_ => 0, _ => 1)
-    val _ = eff.orElseSucceed(())
+    val _ = eff.orElseSucceed[A | Unit](())
     // Both catchOnly forms: the infallible handler selects the residual-bounded twin (full
     // coverage, so the residual is Nothing), the fallible one the general overload.
     val _ = eff.catchOnly((_: E) => Eff.never)
@@ -82,7 +82,7 @@ class NothingChannelSuite extends CatsEffectSuite:
     def propagatesOriginal(io: IO[Int]): IO[Unit] =
       io.attempt.map {
         case Left(_: Invalid) => ()
-        case other            => fail(s"defect not propagated unchanged: $other")
+        case other            => fail(s"defect not propagated unchanged: ${other.toString}")
       }
     propagatesOriginal(typedDefect.catchOnly((_: AppError) => Eff.succeed(0)).absolve) *>
       propagatesOriginal(typedDefect.catchOnly((_: AppError) => Eff.fail(IOError.Closed)).absolve)
@@ -160,7 +160,7 @@ class NothingChannelSuite extends CatsEffectSuite:
 
   private def executedOnce(counter: Ref[IO, Int], outcome: Either[Throwable, Any]): IO[Unit] =
     counter.get.map { count =>
-      assert(outcome.isLeft, s"defect not propagated: $outcome")
+      assert(outcome.isLeft, s"defect not propagated: ${outcome.toString}")
       assertEquals(count, 1)
     }
 
@@ -210,6 +210,6 @@ class NothingChannelSuite extends CatsEffectSuite:
       outcome <- EffResource.retry(defective, RetryPolicy.constant(1.milli).withMaxAttempts(3)).use(Eff.succeed).absolve.attempt
       count <- counter.get
     yield
-      assert(outcome.isLeft, s"defect not propagated: $outcome")
+      assert(outcome.isLeft, s"defect not propagated: ${outcome.toString}")
       assertEquals(count, 1)
 end NothingChannelSuite

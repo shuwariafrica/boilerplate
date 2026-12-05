@@ -207,7 +207,7 @@ object Pool:
   private def obtain[E <: Throwable, A <: AnyRef](p: Pool[E, A]): IO[Entry[A]] =
     IO.monotonic.flatMap { now =>
       p.state
-        .modify { s =>
+        .modify[Either[IllegalStateException, Option[Entry[A]]]] { s =>
           if s.closed then (s, Left(new IllegalStateException("pool is closed")))
           else
             s.idle match

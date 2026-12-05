@@ -70,8 +70,8 @@ class EffStreamSuite extends CatsEffectSuite:
       viaCatchAll <- defect.catchAll(_ => Stream(0)).compile.drain.absolve.attempt
       viaReify <- defect.reify.compile.drain.absolve.attempt
     yield
-      assert(viaCatchAll.left.exists(_.isInstanceOf[Rogue]), s"catchAll captured a defect: $viaCatchAll") // scalafix:ok DisableSyntax.isInstanceOf
-      assert(viaReify.left.exists(_.isInstanceOf[Rogue]), s"reify captured a defect: $viaReify") // scalafix:ok DisableSyntax.isInstanceOf
+      assert(viaCatchAll.left.exists(_.isInstanceOf[Rogue]), s"catchAll captured a defect: ${viaCatchAll.toString}") // scalafix:ok DisableSyntax.isInstanceOf
+      assert(viaReify.left.exists(_.isInstanceOf[Rogue]), s"reify captured a defect: ${viaReify.toString}") // scalafix:ok DisableSyntax.isInstanceOf
 
   test("HAZARD: fs2's own attempt is a member, wins over the extensions, and captures a defect"):
     // This row locks the claim the vocabulary's documentation makes: `attempt` and `handleErrorWith`
@@ -79,7 +79,7 @@ class EffStreamSuite extends CatsEffectSuite:
     defect.attempt.compile.toList.absolve.map { captured =>
       assert(
         captured.exists(_.left.exists(_.isInstanceOf[Rogue])), // scalafix:ok DisableSyntax.isInstanceOf
-        s"fs2's attempt no longer captures a defect: $captured"
+        s"fs2's attempt no longer captures a defect: ${captured.toString}"
       )
     }
 

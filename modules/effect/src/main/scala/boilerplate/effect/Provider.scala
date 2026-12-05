@@ -20,6 +20,7 @@
  */
 package boilerplate.effect
 
+import scala.annotation.publicInBinary
 import scala.annotation.tailrec
 import scala.quoted.Expr
 import scala.quoted.Quotes
@@ -107,7 +108,8 @@ object Provider:
   transparent inline def wire[Target](inline providers: Provider[?, ?, ?]*): EffResource[Throwable, Target] =
     ${ wireImpl[Target]('providers) }
 
-  private def wireImpl[Target: Type](providers: Expr[Seq[Provider[?, ?, ?]]])(using Quotes): Expr[EffResource[Throwable, Target]] =
+  @publicInBinary private[Provider] def wireImpl[Target: Type](providers: Expr[Seq[Provider[?, ?, ?]]])(using
+    Quotes): Expr[EffResource[Throwable, Target]] =
     import quotes.reflect.*
 
     val target = TypeRepr.of[Target].dealias

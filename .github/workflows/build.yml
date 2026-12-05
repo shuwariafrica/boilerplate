@@ -24,10 +24,7 @@ env:
   JDK_RELEASE: 21
   JDK_CURRENT: 25
   NODE_LTS: 26
-  SBT_OPTS: >-
-    -Xmx7G
-    -Xss4M
-    -XX:ReservedCodeCacheSize=512M
+  SBT_OPTS: -XX:ReservedCodeCacheSize=512M
 
 jobs:
   test_jvm:
@@ -140,6 +137,8 @@ jobs:
             runner: ubuntu-26.04-arm
           - target: osx-aarch_64
             runner: macos-26
+          - target: osx-x86_64
+            runner: macos-26-intel
           - target: windows-x86_64
             runner: windows-2025-vs2026
             vsarch: amd64
@@ -234,32 +233,8 @@ jobs:
       - name: Set up Coursier cache
         uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
 
-      - name: Verify Source Formatting
-        id: scalafmt
-        continue-on-error: true
-        run: sbt --server "scalafmtCheckAll; scalafmtSbtCheck"
-
-      - name: Verify Linting Conformity
-        id: scalafix
-        continue-on-error: true
-        run: sbt --server "scalafixAll --check"
-
-      - name: Verify File Header Conformity
-        id: headers
-        continue-on-error: true
-        run: sbt headerCheckAll
-
-      - name: Check for failures
-        if: always()
-        run: |
-          failed=""
-          [[ "${{ steps.scalafmt.outcome }}" == "failure" ]] && failed="$failed scalafmtCheckAll"
-          [[ "${{ steps.scalafix.outcome }}" == "failure" ]] && failed="$failed scalafixAll"
-          [[ "${{ steps.headers.outcome }}" == "failure" ]] && failed="$failed headerCheckAll"
-          if [[ -n "$failed" ]]; then
-            echo "::error::Static analysis checks failed:$failed"
-            exit 1
-          fi
+      - name: Check
+        run: sbt --server check
 
   snapshot:
     name: "publish / snapshot"

@@ -33,7 +33,6 @@ import cats.laws.discipline.DeferTests
 import cats.laws.discipline.MonadErrorTests
 import cats.laws.discipline.SemigroupKTests
 import cats.laws.discipline.arbitrary.*
-import munit.DisciplineSuite
 import org.scalacheck.Arbitrary
 import org.scalacheck.Cogen
 import org.scalacheck.Prop
@@ -45,7 +44,7 @@ import boilerplate.effect.Eff
 // subtyping, so `GenSpawnTests` exercises the shared structure. `Foldable`/`Traverse`/`Bifunctor` do
 // not apply - the error is a `Throwable` in the channel, not a foldable value. Behavioural tests are
 // in `EffSuite`.
-class EffLawsSuite extends DisciplineSuite with EffTestInstances:
+class EffLawsSuite extends LawsSuite with EffTestInstances:
 
   type E = LawError
   type TestEff[A] = Eff[E, A]

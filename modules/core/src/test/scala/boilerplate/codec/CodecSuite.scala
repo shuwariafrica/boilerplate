@@ -205,5 +205,5 @@ class CodecSuite extends FunSuite:
   test("Malformed names the violated constraint"):
     Base64.decode("Zg") match
       case Left(Malformed(detail)) => assertEquals(detail, "length is not a multiple of four")
-      case other                   => fail(s"expected Malformed, got $other")
+      case other                   => fail(s"expected Malformed, got ${other.toString}")
 end CodecSuite

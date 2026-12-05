@@ -20,6 +20,7 @@
  */
 package boilerplate
 
+import scala.annotation.publicInBinary
 import scala.quoted.Expr
 import scala.quoted.Quotes
 import scala.quoted.Type
@@ -58,7 +59,7 @@ object ErrorTest:
     */
   inline given derived: [E <: Throwable] => ErrorTest[E] = ${ derivedImpl[E] }
 
-  private def derivedImpl[E <: Throwable: Type](using Quotes): Expr[ErrorTest[E]] =
+  @publicInBinary private[ErrorTest] def derivedImpl[E <: Throwable: Type](using Quotes): Expr[ErrorTest[E]] =
     '{
       new ErrorTest[E]:
         def test(t: Throwable): Boolean = ${ arm[E]('t) }

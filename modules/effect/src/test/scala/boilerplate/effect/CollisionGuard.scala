@@ -20,6 +20,7 @@
  */
 package boilerplate.effect
 
+import scala.annotation.publicInBinary
 import scala.quoted.*
 
 // A lexical-scope implicit conversion is searched before the receiver's implicit scope, so a
@@ -34,7 +35,7 @@ object CollisionGuard:
     */
   inline def enumerate: (List[String], List[String], List[String], List[String]) = ${ enumerateImpl }
 
-  private def enumerateImpl(using Quotes): Expr[(List[String], List[String], List[String], List[String])] =
+  @publicInBinary private[CollisionGuard] def enumerateImpl(using Quotes): Expr[(List[String], List[String], List[String], List[String])] =
     import quotes.reflect.*
 
     def resultOf(tpe: TypeRepr): TypeRepr = tpe match

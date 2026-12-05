@@ -238,7 +238,7 @@ class PoolSuite extends CatsEffectSuite:
         outcome <- escaped.lease.use(a => IO.pure(a.id)).absolve.attempt
       yield assert(
         outcome.left.exists(_.isInstanceOf[IllegalStateException]), // scalafix:ok DisableSyntax.isInstanceOf
-        s"expected a closed-pool defect, got: $outcome"
+        s"expected a closed-pool defect, got: ${outcome.toString}"
       )
     }
 

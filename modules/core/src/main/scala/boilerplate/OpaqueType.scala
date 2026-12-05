@@ -59,7 +59,7 @@ package boilerplate
   *
   * {{{
   * object SignalNumber extends OpaqueType[SignalNumber, Int], OpaqueType.Eq[SignalNumber]:
-  *   private[emile] inline def trusted(value: Int): SignalNumber = wrap(value)
+  *   private[signals] inline def trusted(value: Int): SignalNumber = wrap(value)
   *   // ...
   * }}}
   *
@@ -195,7 +195,7 @@ object OpaqueType:
       */
     inline given valueCodec(using r: ValueCodec[Repr]): ValueCodec.Aux[A, self.Error | r.Error] =
       ValueCodec[A, self.Error | r.Error](
-        text => r.decode(text).flatMap(repr => self.of(repr)),
+        text => r.decode(text).flatMap[self.Error | r.Error, A](repr => self.of(repr)),
         value => r.encode(self.unwrap(value))
       )
   end Codec

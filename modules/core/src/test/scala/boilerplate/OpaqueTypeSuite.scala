@@ -166,12 +166,12 @@ class OpaqueTypeSuite extends FunSuite:
   test("of Left contains correct error type"):
     NonEmptyString.of("") match
       case Left(e: IllegalArgumentException) => assert(e.getMessage.contains("non-empty"))
-      case other                             => fail(s"Expected Left(IllegalArgumentException), got: $other")
+      case other                             => fail(s"Expected Left(IllegalArgumentException), got: ${other.toString}")
 
   test("of preserves custom error type"):
     Email.of("invalid") match
       case Left(e: EmailError) => assert(e.getMessage.contains("Invalid email format"))
-      case other               => fail(s"Expected Left(EmailError), got: $other")
+      case other               => fail(s"Expected Left(EmailError), got: ${other.toString}")
 
   test("of Right value round-trips through unwrap"):
     val result = NonEmptyString.of("test")

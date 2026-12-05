@@ -604,7 +604,7 @@ class EffSuite extends CatsEffectSuite:
       .use(join => IO.sleep(10.millis).flatMap(_ => join))
       .map {
         case Outcome.Succeeded(_) => ()
-        case other                => fail(s"expected Succeeded, got $other")
+        case other                => fail(s"expected Succeeded, got ${other.toString}")
       }
 
   test("timeout fails with the supplied typed error when too slow and passes a fast value"):
@@ -643,7 +643,7 @@ class EffSuite extends CatsEffectSuite:
       case Right((dur, value)) =>
         assertEquals(value, 42)
         assert(dur >= 0.nanos)
-      case Left(e) => fail(s"unexpected error: $e")
+      case Left(e) => fail(s"unexpected error: ${e.toString}")
     }
 
   test("&> and <& run in parallel, discarding the appropriate side, and short-circuit on error"):
