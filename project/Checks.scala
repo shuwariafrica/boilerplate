@@ -16,7 +16,7 @@ object Checks:
     Check("headers", "file headers", "headerCheckAll"),
     Check("exclusions", "the capture-checked exclusion list", "checkCaptureCheckedExclusions"),
     Check("inline", "inline by-name parameters in capture-checked sources", "checkCaptureCheckedInline"),
-    Check("escapes", "the capture-checking escape fixture", "checkCaptureEscapes"),
+    Check("fixtures", "the compile fixtures", "checkCompileFixtures"),
     Check("workflow", "the analysis steps against project/Checks.scala", "checkWorkflow")
   )
 

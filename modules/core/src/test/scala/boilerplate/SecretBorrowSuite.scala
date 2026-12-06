@@ -22,7 +22,7 @@ package boilerplate
 
 import scala.language.experimental.captureChecking
 
-// The opted-in caller. Escape rejection is asserted by the build's `checkCaptureEscapes`, not here:
+// The opted-in caller. Escape rejection is asserted by the build's `checkCompileFixtures`, not here:
 // `typeCheckErrors` compiles its snippet in a nested scope, where the language import is rejected
 // and the body is never capture-checked, so such a row would pass without the `^` annotation.
 class SecretBorrowSuite extends munit.FunSuite:

@@ -41,19 +41,18 @@ import boilerplate.*
 
 ### OpaqueType
 
-`OpaqueType[A, Repr]` is a base trait for opaque type companion objects providing validated
-construction under the ecosystem's construction vocabulary: `of` is validated `Either`
-construction, `ofUnsafe` its throwing twin for trusted input, and `apply` is reserved for
-construction that cannot fail at runtime - compile-time-validated literals. `wrap` - construction
-with no validation at all - is `protected`: the companion author's tool, never part of a derived
-companion's public API.
+`OpaqueType[A, Repr]` is the base for the companion of a value-like opaque type: validated
+construction from a representation. Its doors:
 
-That vocabulary is for a **component** type - one built from a representation that is not its wire
-text. A type whose representation *is* its wire text (a hostname, a PHC password hash) has one door
-instead, `parse`, and mixes in `OpaqueType.Wire[A]`; see [wire-form types](#wire-form-types) below.
+- `of` validates and returns `Either[Error, A]`;
+- `apply` takes a literal, checked at compile time;
+- `wrap` constructs with no check, and is `protected`, the companion author's alone.
 
-**Multiversal equality is opt-in** via `OpaqueType.Eq[A]`. Security-sensitive types (tokens, keys,
-password hashes) should omit it, making `==` a compile error under `strictEquality`.
+A type whose representation *is* its wire text (a hostname, a PHC password hash) takes
+`OpaqueType.Wire[A]` instead, whose door is `parse`; see [wire-form types](#wire-form-types).
+
+**Equality is opt-in** through `OpaqueType.Eq[A]`. A security-sensitive type (a token, a key, a
+password hash) omits it, so `==` on it is a compile error under `strictEquality`.
 
 #### Defining an opaque type
 
@@ -62,86 +61,107 @@ import boilerplate.*
 
 sealed abstract class UserIdError(message: String) extends TypedError(message, None)
 object UserIdError:
-  case object Empty extends UserIdError("UserId cannot be empty")
+  case object Empty extends UserIdError("a user id is empty")
 
 opaque type UserId = String
 
 object UserId extends OpaqueType[UserId, String], OpaqueType.Eq[UserId]:
   type Error = UserIdError
 
-  protected inline def wrap(s: String): UserId = s
-  inline def unwrap(id: UserId): String        = id
+  protected inline def wrap(repr: String): UserId = repr
+  extension (id: UserId) def value: String = id
 
-  inline def apply(inline value: String): UserId =
-    inline if value == "" then compiletime.error("UserId cannot be empty")
-    else wrap(value)
+  protected def validate(repr: String): Either[UserIdError, String] =
+    if repr.nonEmpty then Right(repr) else Left(UserIdError.Empty)
 
-  protected inline def validate(s: String): Either[Error, String] =
-    if s.nonEmpty then Right(s) else Left(UserIdError.Empty)
+  inline def apply(inline repr: String): UserId =
+    inline if repr == "" then compiletime.error("a user id is empty") else wrap(repr)
 ```
 
-`Error` is bounded by `Throwable`, but the family a companion refuses with is the module's own
-[`TypedError`](#typederror) root, so a decode site branches over named cases rather than over a
-stock exception.
-
-`validate` returns the value to wrap, so a companion canonicalises while it validates: a
-normalising type (a lowercase header name, a trimmed identifier) returns the canonical form and
-every construction path produces the normalised value. Verbatim types return the input unchanged;
-total types set `Error = Nothing` and return `Right(value)`.
-
-`UserId("user-123")` validates the literal at compile time - an invalid constant is a compile
-error, and a non-constant argument fails to reduce, directing the caller to the validated
-constructors:
+`validate` is a plain `protected def`: its body is compiled once, in the companion, and every door
+calls it. It returns the representation to wrap, so a normalising type (a lower-case header name, a
+trimmed identifier) returns the canonical form and every door produces it. A type whose validation
+cannot fail sets `Error = Nothing`. `Error` is the module's own [`TypedError`](#typederror) root, so
+a decode site branches over named cases.
 
 ```scala
-val direct: UserId                      = UserId("user-123")
-val safe: Either[UserIdError, UserId]   = UserId.of(input)
-val trusted: UserId                     = UserId.ofUnsafe(input) // throws Error on invalid
-val underlying: String                  = UserId.unwrap(direct)
+val direct: UserId                    = UserId("user-123") // a constant, checked at compile time
+val checked: Either[UserIdError, UserId] = UserId.of(input)
+val text: String                      = direct.value       // or UserId.value(direct)
 ```
 
-A module whose own code needs trusted zero-validation construction (an already-validated decode,
-an operating-system-supplied value) exposes that deliberately and narrowly over the protected
-`wrap`:
+`value` reads the representation back, on the value or from the companion, and `of(x.value) ==
+Right(x)`. A non-constant argument to `apply` fails to compile, directing the caller to `of`.
+
+**A throwing door is the author's opt-in.** A companion that offers one for trusted input extends
+`OpaqueType.Unsafe` in place of `OpaqueType`, which adds `ofUnsafe`, throwing the companion's
+`Error`:
+
+```scala
+object Label extends OpaqueType.Unsafe[Label, String], OpaqueType.Eq[Label]:
+  // as any companion
+
+val trusted: Label = Label.ofUnsafe(input)
+```
+
+A companion that does not opt in has no `ofUnsafe`, so a library whose surface never throws
+carries none. Test sources construct through any companion with
+[`boilerplate-testkit`'s door](#test-kits).
+
+A module that needs construction with no validation (an already-validated decode, a value the
+operating system supplies) exposes its own narrow delegate over `wrap`:
 
 ```scala
 object SignalNumber extends OpaqueType[SignalNumber, Int], OpaqueType.Eq[SignalNumber]:
-  private[mylib] inline def trusted(value: Int): SignalNumber = wrap(value)
+  private[signals] inline def trusted(repr: Int): SignalNumber = wrap(repr)
   // ...
 ```
 
-For types where equality comparison should be forbidden, omit the `Eq` mixin:
+#### Phantom families
+
+An opaque type with a phantom parameter has one nested companion per instantiation, for
+construction. The implicit scope of `Distance[Metres]` holds the family's companion, never a nested
+one, so the family's companion carries what consumers use: one equality for every unit, each
+instantiation's codec exported under its own name, and one `value`.
 
 ```scala
-opaque type SecretToken = String
+sealed trait Metres
+sealed trait Feet
 
-object SecretToken extends OpaqueType[SecretToken, String]:
-  type Error = TokenError
-  // ...
-  // SecretToken values cannot be compared with == (compile error under strictEquality)
+opaque type Distance[U] = Int
+object Distance:
+  given sameUnit[U]: CanEqual[Distance[U], Distance[U]] = CanEqual.derived
+  extension [U](d: Distance[U]) def value: Int = d
+  export Metres.valueCodec as metresCodec
+  export Feet.valueCodec as feetCodec
+
+  object Metres extends OpaqueType[Distance[Metres], Int], OpaqueType.Codec[Distance[Metres], Int]:
+    // Error, wrap, value, validate and apply, as any companion
+  object Feet extends OpaqueType[Distance[Feet], Int], OpaqueType.Codec[Distance[Feet], Int]:
+    // ...
 ```
+
+`Distance.Metres(1) == Distance.Metres(1)` compiles; metres compared with feet does not.
 
 #### API summary
 
-| Member              | Description                                                        |
-|---------------------|--------------------------------------------------------------------|
-| `Repr` (type param) | Underlying representation type                                     |
-| `type Error`        | Validation error type (must extend `Throwable`)                    |
-| `wrap(value)`       | `protected` - unvalidated construction, the companion author's tool|
-| `unwrap(value)`     | Extracts the underlying value                                      |
-| `apply(value)`      | Compile-time-validated literal construction                        |
-| `validate(value)`   | Returns `Right(valueToWrap)` (canonical form) or `Left(error)`     |
-| `of(value)`         | Validated construction returning `Either[Error, A]`                |
-| `ofUnsafe(value)`   | Validated construction for trusted input; throws `Error`           |
-| `OpaqueType.Eq[A]`  | Mixin providing `CanEqual[A, A]` (opt-in equality)                 |
+| Member                      | Description                                                         |
+|-----------------------------|---------------------------------------------------------------------|
+| `type Error`                | The typed error a refused representation produces                   |
+| `wrap(repr)`                | `protected` - construction with no check, the companion author's    |
+| `x.value`, `X.value(x)`     | The representation; `of(x.value) == Right(x)`                       |
+| `validate(repr)`            | `protected` - `Right(reprToWrap)` (canonical form) or `Left(error)` |
+| `of(repr)`                  | Validated construction returning `Either[Error, A]`                 |
+| `apply(repr)`               | A literal, checked at compile time                                  |
+| `OpaqueType.Unsafe[A, Repr]`| The base adding `ofUnsafe(repr)`, which throws `Error`              |
+| `OpaqueType.Eq[A]`          | Mixin providing `CanEqual[A, A]`                                    |
 | `OpaqueType.Codec[A, Repr]` | Mixin deriving a `ValueCodec` from the representation's codec and `of` |
 
 #### Wire-form types
 
-Some types have no representation distinct from their wire text: a hostname is a `String`, a PHC
-password hash is a `String`, a base64url credential identifier is a `String`. Giving those an `of`
-door alongside a `parse` one would be two names for a single act, so `OpaqueType.Wire[A]` ships the
-one door and derives the codec from it:
+Some types have no representation distinct from their wire text: a hostname, a PHC password hash, a
+base64url credential identifier. An `of` beside a `parse` would be two names for one act, so
+`OpaqueType.Wire[A]` has the one door, and the codec is derived from it:
 
 ```scala
 opaque type Hostname = String
@@ -150,36 +170,36 @@ object Hostname extends OpaqueType.Wire[Hostname], OpaqueType.Eq[Hostname]:
   type Error = HostnameError
 
   protected inline def wrap(text: String): Hostname = text
-  def render(value: Hostname): String               = value
+  extension (host: Hostname) def value: String = host
 
-  protected inline def validate(text: String): Either[HostnameError, String] =
-    if isHostname(text) then Right(codec.ASCII.lower(text)) else Left(HostnameError(text.length))
+  protected def validate(text: String): Either[HostnameError, String] =
+    if isHostname(text) then Right(codec.ASCII.lower(text)) else Left(HostnameError.Form)
 
   inline def apply(inline text: String): Hostname =
-    inline if text == "" then compiletime.error("Hostname cannot be empty") else wrap(text)
+    inline if text == "" then compiletime.error("a hostname is empty") else wrap(text)
 ```
 
 ```scala
-val parsed: Either[HostnameError, Hostname] = Hostname.parse(input)
-val trusted: Hostname                       = Hostname.parseUnsafe(input) // throws Error
-val literal: Hostname                       = Hostname("example.com")     // validated at compile time
-val text: String                            = Hostname.render(literal)
-val codec: ValueCodec.Aux[Hostname, HostnameError] = summon                // by construction
+val parsed: Either[HostnameError, Hostname]        = Hostname.parse(input)
+val literal: Hostname                              = Hostname("example.com") // checked at compile time
+val text: String                                   = literal.value
+val codec: ValueCodec.Aux[Hostname, HostnameError] = summon                  // by construction
 ```
 
-`validate` returns the text to wrap, so a normalising type canonicalises there and every door -
-`parse`, `parseUnsafe`, and the derived codec - produces the canonical form. There is no `of` and
-no `ofUnsafe`: `Hostname.of("x")` is a compile error, which is the point.
+`validate` returns the text to wrap, so a normalising type canonicalises there and `parse` and the
+codec produce the canonical form; `parse(x.value) == Right(x)`. There is no `of`:
+`Hostname.of("x")` is a compile error. A companion that offers a throwing door extends
+`OpaqueType.Wire.Unsafe[A]` instead, which adds `parseUnsafe`.
 
-| Member              | Description                                                        |
-|---------------------|--------------------------------------------------------------------|
-| `type Error`        | Typed error produced when the text is refused                      |
-| `wrap(text)`        | `protected` - unvalidated construction, the companion author's tool |
-| `render(value)`     | The canonical wire text                                            |
-| `validate(text)`    | Returns `Right(textToWrap)` (canonical form) or `Left(error)`      |
-| `parse(text)`       | Validated construction returning `Either[Error, A]`                |
-| `parseUnsafe(text)` | Validated construction for trusted text; throws `Error`            |
-| `apply(text)`       | Compile-time-validated literal construction                        |
+| Member                     | Description                                                          |
+|----------------------------|----------------------------------------------------------------------|
+| `type Error`               | The typed error refused text produces                                |
+| `wrap(text)`               | `protected` - construction with no check, the companion author's     |
+| `x.value`, `X.value(x)`    | The canonical wire text; `parse(x.value) == Right(x)`                |
+| `validate(text)`           | `protected` - `Right(textToWrap)` (canonical form) or `Left(error)`  |
+| `parse(text)`              | Validated construction returning `Either[Error, A]`                  |
+| `apply(text)`              | A literal, checked at compile time                                   |
+| `OpaqueType.Wire.Unsafe[A]`| The base adding `parseUnsafe(text)`, which throws `Error`            |
 
 ---
 
@@ -457,6 +477,37 @@ C can no longer be inside the callback - after the call that runs it returns, or
 calls when it lets go of the user data, as above. A token from another registry finds nothing unless
 index and generation both match, a 2^-40 chance per stale look-up.
 
+With the Immix or Commix collector and multithreading, Scala Native's defaults, a callback C makes on
+a thread not then running Scala - a library's own thread, or the calling thread inside an `@blocking`
+extern call - first enters the runtime through one process-wide lock, which a collection also holds:
+those entries are serialised across threads and each waits out a collection in progress. A callback on
+the calling thread inside a plain extern call takes no lock. The first callback on a new C thread also
+adopts that thread into the runtime, so a library that starts a thread per task pays that per task.
+The entry costs, per callback:
+
+<!-- PENDING: each cell is filled from the CI run's CallbacksSuite timing rows before release. -->
+| Target            | One thread, uncontended | Each of eight threads |
+|-------------------|-------------------------|-----------------------|
+| `linux-x86_64`    | pending                 | pending               |
+| `linux-aarch_64`  | pending                 | pending               |
+| `osx-aarch_64`    | pending                 | pending               |
+| `osx-x86_64`      | pending                 | pending               |
+| `windows-x86_64`  | pending                 | pending               |
+| `windows-aarch_64`| pending                 | pending               |
+
+What a binding controls:
+
+- Where the binding sets the rate, set it so the entry is small against the work between callbacks:
+  SQLite's progress-handler period in thousands of instructions, as in
+  [Cancelling a blocking C call](#cancelling-a-blocking-c-call).
+- Declare a C call `@blocking` when it may run long: collections proceed during it, and each callback
+  inside pays the entry and waits out a collection - a collation once per comparison. Declare it plain
+  when it is short: its callbacks pay nothing, and every other thread's collection waits for it to
+  return.
+- Where the rate is the application's, as libuv's completions under an `@blocking` `uv_run` are, a C
+  callback that records each completion for Scala to drain after `uv_run` returns pays one entry per
+  turn of the loop, the return from `uv_run`, where a Scala callback pays one per completion.
+
 **Aligned memory.** `NativeBuffer.allocate(length, alignment)` gives zeroed memory aligned for C,
 held until `free()`, which wipes it; work through `use` (a `Slice[Write]`) and `span` (a
 `Span[A, Write]`). The memory stays the buffer's from `allocate` to `free` even while only C holds
@@ -519,8 +570,8 @@ meaningful `version`.
 
 ### TypedError
 
-The base for a module's typed-error root, capturing the four lines every one of them repeats: a
-stack-trace-free `Exception` with a message and an optional cause, and derived multiversal equality.
+The base for a module's typed-error root: a stack-trace-free `Exception` with a message and an
+optional cause.
 
 ```scala
 import boilerplate.TypedError
@@ -537,10 +588,44 @@ object StoreError:
 A payload-free arm is a plain `case object`, with no companion class beside it: `ErrorTest` tests a
 singleton by identity, so such an arm is observable on a union channel exactly as a class arm is.
 
-The base is deliberately not sealed - the module declares its own `sealed` root over it, and that
-root, not this class, is what exhaustivity checks against. `TypedError.idempotent` returns a cause
-that already belongs to the root unchanged, so wrapping an error that has already crossed the
-boundary does not nest it.
+The base is deliberately not sealed - the module declares its own root over it, and that root, not
+this class, is what exhaustivity checks against. `TypedError.idempotent` returns a cause that
+already belongs to the root unchanged, so wrapping an error that has already crossed the boundary
+does not nest it.
+
+#### Equality within a concept
+
+Typed errors compare with `==` and `!=` within a concept, and comparing two concepts' errors is a
+compile error. A concept is a root: the outermost sealed class or case class below `TypedError`,
+else a final class or an object. An enum is a sealed class. A sealed trait is not a root, since
+errors of several roots may mix it in (a facet), so a value typed at one may be of any root; a
+concept whose root is a sealed trait therefore compares as a facet does.
+
+A union, and a channel such as `Either`, carries its members' roots, so a channel composed of two
+roots compares with either root's error, and two channels of one union compare:
+
+```scala
+def load(id: Id): Either[StoreError | QueueError, Item]
+
+load(id) == Left(StoreError.Missing)  // compiles
+load(id) == Left(AuthError.Denied)    // refused: no error of AuthError's root is on the channel
+StoreError.Missing == AuthError.Denied // refused
+```
+
+Each refusal is the compiler's "cannot be compared with == or !=", followed by its rule:
+
+- "X and Y hold errors of unrelated roots, so no error of one equals an error of the other";
+- "X names no root and Y holds errors of a root; X may be a channel's union of errors, widened (see
+  TypedError.related)";
+- "X and Y name no root; each may be a channel's union of errors, widened (see TypedError.related)".
+
+`TypedError` itself, an open class below it, and a plain class with no sealed or case class above
+it name no root. A value typed at one is narrowed to its root with a type pattern before it is
+compared, or compared with `equals`; a plain class meant as one concept is made final, a case class,
+or a member of a sealed root. A message naming `TypedError` or an open class where no value has
+that type comes from comparing channels: the compiler widens a channel's union of errors to their
+common supertype, and the comparison was refused for the other side's root, or for another part of
+the channels, such as their success types.
 
 ### ErrorTest
 
@@ -613,11 +698,11 @@ can override the refusal; the guard catches accident, not intent.
 
 **Opaque types get their codec in one line** via the `OpaqueType.Codec[A, Repr]` mixin: `decode`
 reads a `Repr` from the text with the representation's own codec and passes it through `of` - so a
-normalising companion decodes to the canonical value - and `encode` renders `unwrap`.
+normalising companion decodes to the canonical value - and `encode` writes `value`.
 
 ```scala
 object HeaderName extends OpaqueType[HeaderName, String], OpaqueType.Codec[HeaderName, String]:
-  // type Error, wrap, unwrap, validate, apply as usual - and the codec given is derived.
+  // type Error, wrap, value, validate, apply as usual - and the codec given is derived.
 
 object Port extends OpaqueType[Port, Int], OpaqueType.Eq[Port], OpaqueType.Codec[Port, Int]:
   // ...
@@ -634,7 +719,7 @@ summon[ValueCodec[Port]].decode("70000")   // Left(PortError("out of range"))
 
 For `Repr = String` the text stage is infallible, so the union collapses to the companion's own
 `Error`. A type whose representation *is* its wire text takes `OpaqueType.Wire` instead, which
-derives its codec from `parse`/`render`.
+derives its codec from `parse` and `value`.
 
 ---
 
@@ -1275,7 +1360,7 @@ callback reads.
 def step(db: Db, stmt: Stmt): Eff[SqliteError, Boolean] =
   Eff.suspend(new AtomicBoolean(false)).flatMap { stop =>
     Eff.blocking {
-      db.interruptWhen(stop) // this operation's flag, read by the progress handler
+      db.interruptWhen(stop) // this operation's flag, polled by a progress handler every few thousand instructions
       status(sqlite3_step(stmt))
     }.cancelable(Eff.suspend(stop.set(true)))
   }
@@ -1403,6 +1488,20 @@ class MyCodecsSuite extends munit.ScalaCheckSuite, boilerplate.testkit.ValueCode
 `valueCodecRefuses` is the negative law the round-trip ones cannot express: the generator carries the
 shapes the codec must **not** admit - a neighbouring format, a lax spelling, a non-ASCII numeral - so
 a decode that quietly widens is caught here rather than by a consumer.
+
+Test sources construct through any `OpaqueType` or `OpaqueType.Wire` companion with the throwing
+doors in `boilerplate.testkit.fixtures`, for a generator's in-range values and for values the
+operating system supplies, while the companions themselves stay free of a member that throws:
+
+```scala
+import boilerplate.testkit.fixtures.*
+
+val ports: Gen[Port] = Gen.choose(1, 65535).map(Port.ofUnsafe)
+val host: Hostname   = Hostname.parseUnsafe("example.com")
+```
+
+A wildcard import of `boilerplate.testkit` brings the object's name, not its doors. A companion that
+opted into `OpaqueType.Unsafe` keeps its own `ofUnsafe`, which is found first.
 
 `boilerplate-effect-testkit` ships ScalaCheck generators (`EffGenerators`) and the
 cats-effect-testkit-based law instances (`EffTestInstances` - `Eq`, `Cogen`, `Prop` conversion

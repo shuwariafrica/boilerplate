@@ -263,11 +263,11 @@ jobs:
         shell: bash
         run: sbt --server "checkCaptureCheckedInline"
 
-      - name: Check the capture-checking escape fixture
-        id: escapes
+      - name: Check the compile fixtures
+        id: fixtures
         continue-on-error: true
         shell: bash
-        run: sbt --server "checkCaptureEscapes"
+        run: sbt --server "checkCompileFixtures"
 
       - name: Check the analysis steps against project/Checks.scala
         id: workflow
@@ -286,7 +286,7 @@ jobs:
             "file headers=${{ steps.headers.outcome }}" \
             "the capture-checked exclusion list=${{ steps.exclusions.outcome }}" \
             "inline by-name parameters in capture-checked sources=${{ steps.inline.outcome }}" \
-            "the capture-checking escape fixture=${{ steps.escapes.outcome }}" \
+            "the compile fixtures=${{ steps.fixtures.outcome }}" \
             "the analysis steps against project/Checks.scala=${{ steps.workflow.outcome }}"
 
   snapshot:

@@ -27,44 +27,46 @@ final case class WireError(detail: String) extends TypedError(detail, None)
 opaque type WireId = String
 object WireId extends OpaqueType[WireId, String], OpaqueType.Eq[WireId], OpaqueType.Codec[WireId, String]:
   type Error = WireError
-  protected inline def wrap(s: String): WireId = s
-  def unwrap(id: WireId): String = id
-  protected inline def validate(s: String): Either[WireError, String] =
-    if s.nonEmpty then Right(s) else Left(WireError("empty"))
-  inline def apply(inline value: String): WireId =
-    inline if value == "" then scala.compiletime.error("WireId cannot be empty") else wrap(value)
+  protected inline def wrap(repr: String): WireId = repr
+  extension (id: WireId) def value: String = id
+  protected def validate(repr: String): Either[WireError, String] =
+    if repr.nonEmpty then Right(repr) else Left(WireError("empty"))
+  inline def apply(inline repr: String): WireId =
+    inline if repr == "" then scala.compiletime.error("WireId cannot be empty") else wrap(repr)
 
 // Total accept: the derived codec is infallible.
 opaque type WireToken = String
 object WireToken extends OpaqueType[WireToken, String], OpaqueType.Codec[WireToken, String]:
   type Error = Nothing
-  protected inline def wrap(s: String): WireToken = s
-  def unwrap(t: WireToken): String = t
-  protected inline def validate(s: String): Either[Nothing, String] = Right(s)
-  inline def apply(inline value: String): WireToken = wrap(value)
+  protected inline def wrap(repr: String): WireToken = repr
+  extension (t: WireToken) def value: String = t
+  protected def validate(repr: String): Either[Nothing, String] = Right(repr)
+  inline def apply(inline repr: String): WireToken = wrap(repr)
 
 // Normalising: validate canonicalises to ASCII lower case; wrap stays a pure cast.
 opaque type WireHeader = String
 object WireHeader extends OpaqueType[WireHeader, String], OpaqueType.Eq[WireHeader], OpaqueType.Codec[WireHeader, String]:
   type Error = WireError
-  protected inline def wrap(s: String): WireHeader = s
-  def unwrap(h: WireHeader): String = h
-  protected inline def validate(s: String): Either[WireError, String] =
-    if s.isEmpty then Left(WireError("empty"))
-    else if !codec.ASCII.isToken(s) then Left(WireError("not a token"))
-    else Right(codec.ASCII.lower(s))
-  inline def apply(inline value: String): WireHeader = ofUnsafe(value)
+  protected inline def wrap(repr: String): WireHeader = repr
+  extension (h: WireHeader) def value: String = h
+  protected def validate(repr: String): Either[WireError, String] =
+    if repr.isEmpty then Left(WireError("empty"))
+    else if !codec.ASCII.isToken(repr) then Left(WireError("not a token"))
+    else Right(codec.ASCII.lower(repr))
+  // A literal must already be canonical: the compile-time door does not normalise.
+  inline def apply(inline repr: String): WireHeader =
+    inline if repr == "" then scala.compiletime.error("WireHeader cannot be empty") else wrap(repr)
 
 // Non-String representation: the text stage is the Int codec's, the domain stage the companion's.
 opaque type WirePort = Int
 object WirePort extends OpaqueType[WirePort, Int], OpaqueType.Eq[WirePort], OpaqueType.Codec[WirePort, Int]:
   type Error = WireError
-  protected inline def wrap(i: Int): WirePort = i
-  def unwrap(p: WirePort): Int = p
-  protected inline def validate(i: Int): Either[WireError, Int] =
-    if i >= 0 && i <= 65535 then Right(i) else Left(WireError("out of range"))
-  inline def apply(inline value: Int): WirePort =
-    inline if value < 0 || value > 65535 then scala.compiletime.error("port out of range") else wrap(value)
+  protected inline def wrap(repr: Int): WirePort = repr
+  extension (p: WirePort) def value: Int = p
+  protected def validate(repr: Int): Either[WireError, Int] =
+    if repr >= 0 && repr <= 65535 then Right(repr) else Left(WireError("out of range"))
+  inline def apply(inline repr: Int): WirePort =
+    inline if repr < 0 || repr > 65535 then scala.compiletime.error("port out of range") else wrap(repr)
 
 class ValueCodecSuite extends FunSuite:
 
@@ -101,7 +103,7 @@ class ValueCodecSuite extends FunSuite:
     val _ = summon[ValueCodec.Aux[Long, ValueCodec.Invalid]]
     val _ = summon[ValueCodec.Aux[Boolean, ValueCodec.Invalid]]
 
-  test("the Codec mixin derives decode from of and encode from unwrap"):
+  test("the Codec mixin derives decode from of and encode from value"):
     val codec = summon[ValueCodec.Aux[WireId, WireError]]
     assertEquals(codec.decode("abc").map(codec.encode), Right("abc"))
     assertEquals(codec.decode(""), Left(WireError("empty")))

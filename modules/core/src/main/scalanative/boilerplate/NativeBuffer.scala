@@ -23,6 +23,7 @@ package boilerplate
 import java.util.concurrent.atomic.AtomicInteger
 
 import scala.annotation.internal.sharable
+import scala.annotation.meta.field
 import scala.annotation.tailrec
 import scala.language.experimental.captureChecking
 import scala.scalanative.unsafe.Ptr
@@ -44,9 +45,13 @@ import boilerplate.nullable.*
   * The memory counts against the collector's heap and returns to it once `free` has run and no view is
   * reachable; Scala Native does not return heap memory to the operating system, so a process keeps the
   * high-water mark of its buffers.
+  *
+  * `use`, `span` and `free` may run on any thread, `free` raising while a view is in use on any of them;
+  * ordering writes to the bytes between threads is the caller's.
   */
 final class NativeBuffer private (
-  @volatile private var backing: Array[Byte] | Null, // scalafix:ok DisableSyntax.var
+  // Shared across threads: volatile, and cleared once by `free`.
+  @(sharable @field) @volatile private var backing: Array[Byte] | Null, // scalafix:ok DisableSyntax.var
   private val offset: Int,
   val length: Int,
   val alignment: Int

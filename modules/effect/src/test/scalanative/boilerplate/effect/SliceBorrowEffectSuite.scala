@@ -24,7 +24,7 @@ import scala.scalanative.unsafe.*
 
 import boilerplate.Slice
 
-// Escape rejection is asserted by the build's `checkCaptureEscapes` - see SecretBorrowSuite for why
+// Escape rejection is asserted by the build's `checkCompileFixtures` - see SecretBorrowSuite for why
 // `typeCheckErrors` cannot express a capture-checking negative.
 class SliceBorrowEffectSuite extends munit.FunSuite:
   test("an effect that reads the view and keeps only the result compiles and runs"):

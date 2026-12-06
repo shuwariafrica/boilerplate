@@ -90,6 +90,19 @@ val `boilerplate-effect-testkit` =
     .jsPlatform(Seq(scala3))
     .snxPlatform(Seq(scala3))
 
+// Unpublished: a consumer outside `boilerplate`, built against its packaged jar, whose tests hold
+// the comparisons `TypedError` admits and the construction doors as consumers meet them.
+val `boilerplate-consumer` =
+  projectMatrix
+    .in(file("modules/consumer"))
+    .dependsOn(boilerplate, `boilerplate-testkit` % Test)
+    .settings(boilerplateModule)
+    .settings(libraryDependencies ++= testDependencies.value)
+    .settings(publish / skip := true)
+    .jvmPlatform(Seq(scala3))
+    .jsPlatform(Seq(scala3))
+    .snxPlatform(Seq(scala3))
+
 val `boilerplate-native` =
   project
     .in(file("modules/native"))
@@ -120,3 +133,4 @@ val `boilerplate-aggregate` =
     .aggregate(`boilerplate-fs2`)
     .aggregate(`boilerplate-testkit`)
     .aggregate(`boilerplate-effect-testkit`)
+    .aggregate(`boilerplate-consumer`)

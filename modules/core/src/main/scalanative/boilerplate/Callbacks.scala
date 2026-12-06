@@ -38,6 +38,12 @@ import boilerplate.nullable.*
   * [[Callbacks.Shared Shared]] for look-ups from any thread. A callback reads its object through
   * `fold`, whose absent case is a value the callback returns to C: an exception must not unwind
   * through C frames.
+  *
+  * With the Immix or Commix collector and multithreading, a callback C makes on a thread not then
+  * running Scala - a library's own thread, or the calling thread inside an `@blocking` extern call -
+  * first enters the runtime through one process-wide lock, which a collection also holds: such
+  * entries are serialised across threads and wait out a collection in progress. A callback on the
+  * calling thread inside a plain extern call does not take it.
   */
 object Callbacks:
   /** What C carries as a callback's user data: a slot index in the low 24 bits and that slot's
@@ -82,6 +88,9 @@ object Callbacks:
   /** A registry for one owning thread: every store, look-up and release happens on it. Nothing is
     * synchronised, and nothing is allocated once it has grown to its working size - for a loop that
     * registers a holder per I/O request.
+    *
+    * Under `-Ycheck-reentrant`, an object holding one marks that val
+    * `@scala.annotation.internal.unshared`, since keeping it to one thread is the holder's.
     */
   // Arrays and an index stack mutated in place: this is the per-request path of an event loop, which
   // a persistent structure would make allocate per store.
@@ -157,16 +166,16 @@ object Callbacks:
     * returns, or in the destructor C calls when it lets go of the user data.
     */
   // As Confined, mutated in place; chunks are appended and never copied, so a look-up holding the older
-  // directory sees the same slots a release clears. `@sharable` tells -Ycheck-reentrant, in this build and
-  // a consumer's, that a registry held by an object is meant to be shared: every write is under the lock.
+  // directory sees the same slots a release clears.
   // scalafix:off DisableSyntax.var, DisableSyntax.while
-  @sharable final class Shared[A <: AnyRef] private ():
-    @volatile private var chunks: Array[AtomicReferenceArray[Shared.Entry | Null]] =
+  final class Shared[A <: AnyRef] private ():
+    // Shared across threads: every write is under `lock`; a look-up reads the volatile directory and atomic slots.
+    @sharable @volatile private var chunks: Array[AtomicReferenceArray[Shared.Entry | Null]] =
       Array(new AtomicReferenceArray[Shared.Entry | Null](Shared.ChunkSize))
     private val start = seed()
-    private var generations: Array[Long] = Array.fill(Shared.ChunkSize)(start)
-    private var free: Array[Int] = Array.tabulate(Shared.ChunkSize)(i => Shared.ChunkSize - 1 - i)
-    private var freeCount: Int = Shared.ChunkSize
+    @sharable private var generations: Array[Long] = Array.fill(Shared.ChunkSize)(start)
+    @sharable private var free: Array[Int] = Array.tabulate(Shared.ChunkSize)(i => Shared.ChunkSize - 1 - i)
+    @sharable private var freeCount: Int = Shared.ChunkSize
     private val lock = new Object
 
     /** Registers `a` and returns the token that names it until [[release]]. */

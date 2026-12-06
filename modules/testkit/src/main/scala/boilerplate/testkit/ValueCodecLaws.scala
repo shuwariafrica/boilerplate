@@ -42,8 +42,9 @@ trait ValueCodecLaws:
 
   /** Registers the round-trip and canonical-encode laws: `decode(encode(a)) == Right(a)` and one
     * wire text per value. The generator must produce CANONICAL values - for a normalising type that
-    * means values as its companion constructs them, which an `Arbitrary` built from the companion's
-    * own `of`/`ofUnsafe` yields by construction.
+    * means values as its companion constructs them, which an `Arbitrary` mapped through the
+    * companion's doors (`of`, or `ofUnsafe` from [[boilerplate.testkit.fixtures$ fixtures]]) yields
+    * by construction.
     */
   def valueCodecLaws[A](name: String)(using codec: ValueCodec[A], arb: Arbitrary[A], ce: CanEqual[A, A]): Unit =
     property(s"$name: decode(encode(a)) == Right(a)"):

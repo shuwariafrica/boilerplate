@@ -23,7 +23,22 @@ package boilerplate
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
+// A buffer an object holds, as one C writes into across calls is.
+object Scratch:
+  val buffer: NativeBuffer = NativeBuffer.allocate(64, 8)
+
 class NativeBufferSuite extends munit.FunSuite:
+  test("a buffer an object holds is written on one thread, read on another and freed on a third"):
+    def on(f: => Unit): Unit =
+      val t = new Thread(() => f)
+      t.start()
+      t.join()
+    val b = Scratch.buffer
+    on(b.use(_.writeBE[Long](0, 0x0102030405060708L)))
+    assertEquals(b.use(_.readBE[Long](0)), 0x0102030405060708L)
+    on(b.free())
+    assertEquals(intercept[IllegalStateException](b.use(_.length)).getMessage, "native buffer already freed")
+
   test("a buffer is aligned and zeroed, and its view writes and reads"):
     val b = NativeBuffer.allocate(1000, 64)
     try
