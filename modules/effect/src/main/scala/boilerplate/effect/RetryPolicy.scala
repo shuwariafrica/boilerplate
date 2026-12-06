@@ -35,15 +35,19 @@ import scala.concurrent.duration.FiniteDuration
   *   - `maxDelay` caps each individual delay after the backoff computes it.
   *   - `maxCumulativeDelay` budgets total time SPENT SLEEPING (not wall-clock time of the attempts
   *     themselves): retrying stops - the error propagates - rather than sleep beyond the budget.
+  *   - `resetAfter` starts the schedule over after an attempt that ran at least that long before
+  *     failing - attempt 1, the first delay, a fresh budget - so a long-running worker is restarted
+  *     after each healthy run, while a crash loop still backs off and stops at its bounds.
   *
   * Construct via the companion (`constant`, `exponential`, `fullJitter`, `decorrelated`) and refine
-  * with `withMaxAttempts`, `withMaxDelay`, and `withMaxCumulativeDelay`.
+  * with `withMaxAttempts`, `withMaxDelay`, `withMaxCumulativeDelay` and `withResetAfter`.
   */
 final case class RetryPolicy(
   backoff: RetryPolicy.Backoff,
   maxAttempts: Option[Int],
   maxDelay: Option[FiniteDuration],
-  maxCumulativeDelay: Option[FiniteDuration]
+  maxCumulativeDelay: Option[FiniteDuration],
+  resetAfter: Option[FiniteDuration]
 ) derives CanEqual
 
 object RetryPolicy:
@@ -74,7 +78,7 @@ object RetryPolicy:
   /** A policy with the same delay before every retry and no bounds. */
   def constant(delay: FiniteDuration): RetryPolicy =
     require(delay >= Duration.Zero, "delay must be non-negative")
-    RetryPolicy(Backoff.Constant(delay), None, None, None)
+    RetryPolicy(Backoff.Constant(delay), None, None, None, None)
 
   /** As
     * [[exponential(initial:scala\.concurrent\.duration\.FiniteDuration,factor:Double)* exponential]]
@@ -88,7 +92,7 @@ object RetryPolicy:
   def exponential(initial: FiniteDuration, factor: Double): RetryPolicy =
     require(initial >= Duration.Zero, "initial must be non-negative")
     require(factor > 0, "factor must be positive")
-    RetryPolicy(Backoff.Exponential(initial, factor), None, None, None)
+    RetryPolicy(Backoff.Exponential(initial, factor), None, None, None, None)
 
   /** As
     * [[fullJitter(initial:scala\.concurrent\.duration\.FiniteDuration,factor:Double)* fullJitter]]
@@ -102,7 +106,7 @@ object RetryPolicy:
   def fullJitter(initial: FiniteDuration, factor: Double): RetryPolicy =
     require(initial >= Duration.Zero, "initial must be non-negative")
     require(factor > 0, "factor must be positive")
-    RetryPolicy(Backoff.FullJitter(initial, factor), None, None, None)
+    RetryPolicy(Backoff.FullJitter(initial, factor), None, None, None, None)
 
   /** As
     * [[decorrelated(base:scala\.concurrent\.duration\.FiniteDuration,factor:Double)* decorrelated]]
@@ -116,7 +120,7 @@ object RetryPolicy:
   def decorrelated(base: FiniteDuration, factor: Double): RetryPolicy =
     require(base >= Duration.Zero, "base must be non-negative")
     require(factor > 0, "factor must be positive")
-    RetryPolicy(Backoff.Decorrelated(base, factor), None, None, None)
+    RetryPolicy(Backoff.Decorrelated(base, factor), None, None, None, None)
 
   extension (self: RetryPolicy)
     /** Bounds total executions, the first included; `n <= 1` means a single run. */
@@ -131,5 +135,10 @@ object RetryPolicy:
     def withMaxCumulativeDelay(d: FiniteDuration): RetryPolicy =
       require(d >= Duration.Zero, "maxCumulativeDelay must be non-negative")
       self.copy(maxCumulativeDelay = Some(d))
+
+    /** Starts the schedule over after an attempt that ran at least `d` before failing. */
+    def withResetAfter(d: FiniteDuration): RetryPolicy =
+      require(d > Duration.Zero, "resetAfter must be positive")
+      self.copy(resetAfter = Some(d))
   end extension
 end RetryPolicy

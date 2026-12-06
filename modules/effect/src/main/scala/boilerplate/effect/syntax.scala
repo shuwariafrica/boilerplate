@@ -140,6 +140,9 @@ extension [E <: Throwable, A](self: Eff[E, A])
   def guarantee[E2 <: Throwable](fin: Eff[E2, Unit]): Eff[E | E2, A] =
     Eff.guarantee(self)(fin)
 
+  def cancelable(fin: UEff[Unit]): Eff[E, A] =
+    Eff.cancelable(self)(fin)
+
   def guaranteeCase(fin: Outcome[Eff.Of[E], Throwable, A] => IO[Unit]): Eff[E, A] =
     Eff.guaranteeCase(self)(fin)
 

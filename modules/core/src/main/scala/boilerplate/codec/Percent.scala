@@ -22,12 +22,15 @@ package boilerplate.codec
 
 import java.nio.charset.StandardCharsets
 
+import boilerplate.Slice
+
 /** RFC 3986 percent-encoding over UTF-8 text. `encode` takes the keep-set as a predicate - each
   * wire component brings its own (a URI segment, a query value, a form field keep different
   * characters), with [[keepUnreserved]] as the universal baseline. Two decodes serve the two
-  * disciplines the wire genuinely needs: [[decode]] is strict (a truncated or non-hex escape is
-  * [[Malformed]] - URI components), [[decodeLenient]] is total (an invalid escape passes through
-  * literally - the form-parsing discipline). Raw non-ASCII input passes through both, which
+  * disciplines the wire genuinely needs: [[decode]] is strict (a truncated or non-hex escape, or
+  * escaped bytes that are not well-formed UTF-8, is [[Malformed]] - URI components),
+  * [[decodeLenient]] is total (an invalid escape passes through literally and ill-formed UTF-8
+  * becomes U+FFFD - the form-parsing discipline). Raw non-ASCII input passes through both, which
   * real-world request targets contain.
   */
 object Percent:
@@ -70,15 +73,15 @@ object Percent:
     // scalafix:on DisableSyntax.var, DisableSyntax.while
   end encode
 
-  /** Decodes percent-escapes into UTF-8 text, rejecting a truncated or non-hex escape - the URI
-    * component discipline.
+  /** Decodes percent-escapes into UTF-8 text, rejecting a truncated or non-hex escape and escaped
+    * bytes that are not well-formed UTF-8 - the URI component discipline.
     */
   def decode(value: String): Either[Malformed, String] =
     run(value, lenient = false)
 
-  /** Decodes percent-escapes into UTF-8 text totally: an invalid escape passes through literally -
-    * the form-parsing discipline. Deliberately lenient; reach for [[decode]] wherever the input
-    * claims to be a well-formed URI component.
+  /** Decodes percent-escapes into UTF-8 text totally: an invalid escape passes through literally
+    * and an ill-formed byte sequence becomes U+FFFD - the form-parsing discipline. Deliberately
+    * lenient; reach for [[decode]] wherever the input claims to be a well-formed URI component.
     */
   def decodeLenient(value: String): String =
     run(value, lenient = true) match
@@ -120,7 +123,9 @@ object Percent:
     end while
     error match
       case Some(e) => Left(e)
-      case None    => Right(new String(out.toByteArray, StandardCharsets.UTF_8))
+      case None    =>
+        val bytes = out.toByteArray
+        if lenient then Right(UTF8.decodeLenient(Slice.of(bytes))) else UTF8.decode(Slice.of(bytes))
     // scalafix:on DisableSyntax.var, DisableSyntax.while
   end run
 end Percent

@@ -20,6 +20,8 @@
  */
 package boilerplate
 
+import scala.compiletime.testing.typeCheckErrors
+
 // Array-backed views on Native lower to the interior-pointer paths, so these shared cases also
 // exercise the Native memcpy/memmove/memcmp code.
 class SliceSuite extends munit.FunSuite:
@@ -66,12 +68,11 @@ class SliceSuite extends munit.FunSuite:
     val _ = intercept[IllegalArgumentException](s(4) = 1.toByte)
     val _ = intercept[IllegalArgumentException](s(-1) = 1.toByte)
 
-  test("contentEquals compares bytes; reference == does not"):
+  test("contentEquals compares bytes"):
     val s = Slice.of(Array[Byte](10, 20, 30, 40)).take(3)
     assert(s.contentEquals(Slice.of(Array[Byte](10, 20, 30))))
     assert(!s.contentEquals(Slice.of(Array[Byte](10, 20, 99))))
     assert(!s.contentEquals(Slice.of(Array[Byte](10, 20))))
-    assert(!(s == Slice.of(Array[Byte](10, 20, 30))))
 
   test("constantTimeEquals is true on equal content and false for a change at any position"):
     val a = Slice.of(Array[Byte](1, 2, 3, 4, 5))
@@ -197,4 +198,55 @@ class SliceSuite extends munit.FunSuite:
     rejected(s.drop(4))
     rejected(s.slice(2, 1))
     rejected(s.slice(0, 4))
+
+  test("a writable view is a read view, and writes its array"):
+    val buf = new Array[Byte](8)
+    val w: Slice[Write] = Slice.of(buf)
+    val r: Slice[Read] = w
+    w(0) = 1
+    assertEquals(r(0), 1.toByte)
+    assertEquals(buf(0), 1.toByte)
+
+  test("a read view cannot be written, wiped, or copied into"):
+    val r: Slice[Read] = Slice.of(new Array[Byte](8))
+    assertEquals(r.length, 8)
+    assert(typeCheckErrors("r.update(0, 1)").exists(_.message.contains("value update is not a member of boilerplate.Slice[boilerplate.Read]")))
+    assert(typeCheckErrors("r.wipe()").exists(_.message.contains("value wipe is not a member")))
+    assert(typeCheckErrors("r.writeBE[Int](0, 1)").exists(_.message.contains("value writeBE is not a member")))
+    assert(typeCheckErrors("Slice.of(Array[Byte](1)).copyInto(r)").exists(_.message.contains("Found:")))
+
+  test("== on two views does not compile"):
+    val w = Slice.of(new Array[Byte](8))
+    assertEquals(w.length, 8)
+    assert(typeCheckErrors("w == w.take(8)").exists(_.message.contains("cannot be compared with == or !=")))
+
+  test("take, drop, slice and sliceOrError keep the permission"):
+    val w = Slice.of(new Array[Byte](8))
+    val kept: Slice[Write] = w.drop(2).take(3).slice(1, 2)
+    assertEquals(kept.length, 1)
+    val fromError: Either[SliceError, Slice[Write]] = w.sliceOrError(2, 4)
+    assertEquals(fromError.map(_.length), Right(2))
+    val r: Slice[Read] = w
+    assert(typeCheckErrors("r.drop(1).update(0, 1)").exists(_.message.contains("value update is not a member")))
+    assert(typeCheckErrors("r.sliceOrError(0, 1).map(_.update(0, 1))").exists(_.message.contains("value update is not a member")))
+
+  test("a zero-length array view is the empty view and keeps no reference to the array"):
+    val buf = new Array[Byte](8)
+    assert(Slice.of(buf, 3, 0) eq Slice.empty)
+    assert(Slice.of(new Array[Byte](0)) eq Slice.empty)
+
+  test("indexOf finds the first byte at or after an offset, counting from the view's start"):
+    val v = Slice.of(Array[Byte](1, 0, 2, 0xff.toByte, 0, 3))
+    assertEquals(v.indexOf(0.toByte), 1)
+    assertEquals(v.indexOf(0.toByte, 2), 4)
+    assertEquals(v.indexOf(0xff.toByte), 3)
+    assertEquals(v.indexOf(9.toByte), -1)
+    assertEquals(v.indexOf(0.toByte, 6), -1)
+    assertEquals(v.drop(2).indexOf(0.toByte), 2)
+    assertEquals(Slice.empty.indexOf(0.toByte), -1)
+
+  test("indexOf refuses a start outside 0 to length"):
+    val v = Slice.of(Array[Byte](1, 2, 3))
+    val _ = intercept[IllegalArgumentException](v.indexOf(1.toByte, 4))
+    val _ = intercept[IllegalArgumentException](v.indexOf(1.toByte, -1))
 end SliceSuite

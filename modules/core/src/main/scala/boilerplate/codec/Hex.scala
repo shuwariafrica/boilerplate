@@ -21,7 +21,9 @@
 package boilerplate.codec
 
 import scala.annotation.tailrec
+import scala.language.experimental.captureChecking
 
+import boilerplate.Read
 import boilerplate.Slice
 
 /** RFC 4648 section 8 base16. `encode` emits lower case - the canonical form for digests and
@@ -33,7 +35,7 @@ import boilerplate.Slice
 object Hex:
   private val digits = "0123456789abcdef"
 
-  def encode(bytes: Slice): String =
+  def encode(bytes: Slice[Read]^): String =
     val out = new StringBuilder(bytes.length * 2)
     @tailrec def go(i: Int): Unit =
       if i < bytes.length then

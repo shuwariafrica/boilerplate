@@ -142,9 +142,11 @@ class ValueCodecSuite extends FunSuite:
     val errors = scala.compiletime.testing.typeCheckErrors("summon[boilerplate.ValueCodec[boilerplate.Secret]]")
     assert(errors.exists(_.message.contains("must not exist")), s"expected the refusal rationale, got: ${errors.toString}")
 
-  test("a ValueCodec for Slice is refused at compile time with the rationale"):
-    val errors = scala.compiletime.testing.typeCheckErrors("summon[boilerplate.ValueCodec[boilerplate.Slice]]")
-    assert(errors.exists(_.message.contains("must not exist")), s"expected the refusal rationale, got: ${errors.toString}")
+  test("a ValueCodec for a Slice of either permission is refused at compile time with the rationale"):
+    val read = scala.compiletime.testing.typeCheckErrors("summon[boilerplate.ValueCodec[boilerplate.Slice[boilerplate.Read]]]")
+    assert(read.exists(_.message.contains("must not exist")), s"expected the refusal rationale, got: ${read.toString}")
+    val write = scala.compiletime.testing.typeCheckErrors("summon[boilerplate.ValueCodec[boilerplate.Slice[boilerplate.Write]]]")
+    assert(write.exists(_.message.contains("must not exist")), s"expected the refusal rationale, got: ${write.toString}")
 
   test("the mixin does not imply equality - == on a Codec-only companion stays a compile error"):
     val errors = scala.compiletime.testing.typeCheckErrors(

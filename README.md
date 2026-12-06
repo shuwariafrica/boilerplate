@@ -22,6 +22,8 @@ libraryDependencies += "africa.shuwari" %% "boilerplate-effect-testkit" % "<vers
 ```
 
 On Scala.js and Scala Native, `%%` resolves the platform-specific artefact (the sbt 2.x replacement for `%%%`).
+On Scala Native the library requires 0.5.13 or later: earlier collectors could reclaim an array that a view
+still reads through an interior pointer.
 
 `boilerplate-native` (compile-time OS/architecture detection) is Native-only and published as a per-OS/arch classified NIR library. Consume it through [sbt-snx](https://github.com/shuwariafrica/sbt-snx) so the classifier for your build target resolves automatically:
 
@@ -230,9 +232,9 @@ result.flatMapNull("null value")(s => Right(s.trim))  // Either[String, String]
 
 ### Slice
 
-`Slice` is a bounds-checked, borrowing view over caller-owned bytes - one byte-slice vocabulary
-across the ecosystem. A `Slice` never owns, frees, or outlives its backing region: it is a borrower,
-valid only while the caller keeps that region alive.
+`Slice` is a bounds-checked view over bytes someone else owns - one byte-slice vocabulary across the
+ecosystem. A `Slice` never owns, frees, or outlives its memory: it is valid while the owner keeps that
+memory alive.
 
 ```scala
 import boilerplate.Slice
@@ -246,11 +248,30 @@ val owned  = header.toArray             // copy out to an owned Array[Byte]
 Re-slicing (`take`/`drop`/`slice`) allocates only a small header over the same memory; `toArray` and
 `copyInto` copy out.
 
+**Read and write permission.** A view carries the permission it grants: `Slice[Read]` reads, and
+`Slice[Write]` also writes in place and is a `Slice[Read]` by subtyping. A view of an array the caller
+owns is writable; a view of memory C hands back for reading (a `const` column, a logits row) is not,
+and writing through it, wiping it, or copying into it does not compile. Re-slicing keeps the
+permission, so an API takes `Slice[Read]` to accept any view and `Slice[Write]` where it fills one; a
+helper that re-slices without caring is generic in it:
+
+```scala
+def payload[P <: Read](frame: Slice[P]^): Slice[P]^{frame} = frame.drop(2)
+```
+
+The permission governs the view's operations. `unsafeArray`/`unsafeOffset` (JVM, Scala.js) and
+`unsafePtr` (Scala Native) hand the memory to an API that needs it raw - a JDK digest, a C function -
+and are outside it: a write through them is not refused.
+
+**Equality.** `==` between two views does not compile. Compare content with `contentEquals`, or with
+`constantTimeEquals` for secret-dependent comparison (MACs, tags), whose time does not depend on where
+the bytes differ; `contentEquals` is not constant-time.
+
 **Reading and writing scalars.** `apply(i)` reads a byte and `s(i) = b` writes one; `readBE`/`readLE`
 decode a `Short`, `Int`, or `Long` at an offset without sub-slicing, and `writeBE`/`writeLE` encode
-one back in place - allocation-free, so prefer them in hot codecs over re-slicing per byte. `contentEquals` compares
-bytes but is **not** constant-time; use `constantTimeEquals` for secret-dependent comparison (MACs,
-tags). These operations trust their bounds: an out-of-range access raises.
+one back in place - allocation-free, so prefer them in hot codecs over re-slicing per byte.
+`indexOf(byte[, from])` finds a byte, `-1` when absent. These operations trust their bounds: an
+out-of-range access raises, whatever the offset, `Int.MaxValue` included.
 
 ```scala
 val s = Slice.of(new Array[Byte](4))
@@ -266,7 +287,7 @@ is best-effort, as a managed runtime may retain copies (a relocating GC, registe
 reach.
 
 **Untrusted bounds.** For wire input whose bounds are attacker-controlled, `sliceOrError` returns a
-typed error rather than raising:
+typed error rather than raising, and keeps the permission:
 
 ```scala
 Slice.of(frame).sliceOrError(offset, offset + len) match
@@ -274,9 +295,12 @@ Slice.of(frame).sliceOrError(offset, offset + len) match
   case Left(SliceError.OutOfBounds(_, _, _)) => reject()
 ```
 
-**Scala Native.** `Slice.of(ptr, len)` views pointer-backed memory (the FFI `(Ptr, len)` world) whose
-lifetime the caller owns; `Slice.borrowing(ptr, len) { s => ... }` scopes that view to the block, and
-the scope is **enforced**, not merely documented:
+**Scala Native.** `Slice.of(ptr, len)` gives a read view of memory C owns, and `Slice.writable(ptr,
+len)` a writable one over memory the caller may write, such as a receive buffer. Both take what C
+returns, `NULL` included: a zero length gives `Slice.empty`, whose pointer is never null, so a `NULL`
+C returns for no bytes is the empty view, and a `NULL` with a nonzero length is refused.
+`Slice.borrowing(ptr, len) { s => ... }` scopes a read view to the block, and the scope is
+**enforced**, not merely documented:
 
 ```scala
 import language.experimental.captureChecking
@@ -290,33 +314,29 @@ Slice.borrowing(ptr, len)(s => s.take(2))             // rejected: so does a vie
 Slice.borrowing(ptr, len)(s => s.sliceOrError(0, 2))  // rejected: however the view is wrapped
 ```
 
-The continuation takes a `Slice^`, so a caller with `import language.experimental.captureChecking`
-cannot let that view outlive the region it borrows - through an effect built inside the block, or
-through a sub-view, `take`/`drop`/`slice` returning `Slice^{s}` and so carrying the borrow's lifetime
-with them. Only a copy (`toArray`) or a pure result leaves the block. Opting in is per file and costs
-nothing elsewhere: a caller without the import compiles exactly as before, and an **owned** slice is
-untouched by any of this - `Slice.of(array).drop(1).take(2)` re-slices freely, its result staying
-pure.
+The continuation takes a `Slice[Read]^`, so a caller with `import language.experimental.captureChecking`
+cannot let that view outlive the memory it borrows - through an effect built inside the block, or
+through a sub-view, `take`/`drop`/`slice` returning `Slice[P]^{s}` and so carrying the borrow's
+lifetime with them. Only a copy (`toArray`) or a pure result leaves the block. Opting in is per file
+and costs nothing elsewhere: a caller without the import compiles exactly as before.
 
 | Member                         | Description                                            |
 |--------------------------------|--------------------------------------------------------|
-| `Slice.of(array[, off, len])`  | Bounds-checked view over an array (or sub-range)       |
-| `Slice.of(ptr, len)`           | Pointer-backed view (Scala Native only)                |
-| `Slice.borrowing(ptr, len)(f)` | Scoped pointer-backed view (Scala Native only)         |
+| `Slice.of(array[, off, len])`  | Writable view over an array (or sub-range)             |
+| `Slice.of(ptr, len)`           | Read view of memory C owns (Scala Native only)         |
+| `Slice.writable(ptr, len)`     | Writable view of memory the caller owns (Scala Native only) |
+| `Slice.borrowing(ptr, len)(f)` | Scoped read view (Scala Native only)                   |
 | `Slice.empty`                  | The zero-length view                                   |
 | `length` / `isEmpty` / `nonEmpty` | Size of the view                                    |
 | `take(n)` / `drop(n)` / `slice(from, until)` | Bounds-checked sub-views, no copy (raise) |
-| `apply(i)` / `s(i) = b`        | Read / write the byte at `i` (raises out of range)     |
+| `apply(i)` / `indexOf(b[, from])` | Read the byte at `i` / find a byte (`-1` if absent) |
 | `readBE[A](o)` / `readLE[A](o)`| Decode `A` = `Short`/`Int`/`Long`, allocation-free (raise) |
-| `writeBE[A](o, v)` / `writeLE[A](o, v)` | Encode `A` = `Short`/`Int`/`Long` in place (raise) |
 | `contentEquals(that)`          | Byte equality (not constant-time)                      |
 | `constantTimeEquals(that)`     | Constant-time byte equality (secrets, MACs, tags)      |
 | `sliceOrError(from, until)`    | Typed sub-view for untrusted bounds                    |
-| `toArray` / `copyInto(dst)`    | Copy out to a fresh array / into `dst`                 |
-| `wipe()`                       | Zero the viewed bytes in place (erase secrets)         |
-
-The `unsafe*` accessors (array + offset, or an interior pointer on Native) are a seam for
-library-author backends; ordinary users never need them.
+| `toArray` / `copyInto(dst)`    | Copy out to a fresh array / into a writable `dst`      |
+| `s(i) = b` / `writeBE` / `writeLE` | Write in place (`Slice[Write]` only; raise)        |
+| `wipe()`                       | Zero the viewed bytes in place (`Slice[Write]` only)   |
 
 ---
 
@@ -334,13 +354,14 @@ val tag = key.use(view => mac(view, message))   // the view is valid for this ca
 key.destroy()                                    // zeroed in place
 ```
 
-Bytes that already exist elsewhere - a backend's output buffer, a decoded field - are adopted by
-copy through `Secret.of`. The copy is the point: the source stays the caller's, and erasing it once
-the carrier holds a copy is the caller's to do.
+Bytes that already exist elsewhere come in by copy. `Secret.adopt` takes a writable view - a
+backend's output buffer, a C region holding key material - copies it into the carrier and wipes the
+source, whether or not the copy succeeds, so the carrier holds the only copy. `Secret.of` copies any
+view and leaves the source the caller's.
 
 ```scala
-val adopted = Secret.of(backendBuffer)
-backendBuffer.wipe()
+val key = Secret.adopt(Slice.of(backendBuffer))  // backendBuffer is zeroed
+val tag = key.use(view => mac(view, message))     // view: Slice[Read] - no write compiles through it
 ```
 
 `fill` allocates the buffer inside the carrier, so no unwiped copy is left outside it; if `init`
@@ -365,10 +386,94 @@ release.
 |-----------------------|--------------------------------------------------------------------|
 | `Secret.fill(n)(init)`| Allocate `n` zeroed bytes and fill them through a scoped view       |
 | `Secret.of(source)`   | Copy `source` into a new carrier; the source stays the caller's     |
-| `use(f)`              | Read through a view valid for that call alone (raises if destroyed) |
+| `Secret.adopt(source)`| Copy a writable `source` into a new carrier and wipe the source     |
+| `use(f)`              | Read through a read view valid for that call alone (raises if destroyed) |
 | `destroy()`           | Erase in place; idempotent, raises while a read is in flight        |
 | `useEff(f)`           | `use` holding the guard across the returned effect (effect module)  |
 | `Secret.scoped(n)(init)` | `EffResource[Nothing, Secret]` destroying on release (effect module) |
+
+---
+
+### Native interop (Scala Native only)
+
+**Element views.** `Span[A, P]` is `Slice`'s element-typed counterpart, for the `float*` and
+`int32_t*` buffers a C library reads and writes in place: `Span.of(ptr, n)` reads (`Span[A, Read]`),
+`Span.writable(ptr, n)` and `Span.of(array)` write. It takes the same NULL and empty rules as `Slice`,
+and its indexing is checked and inline, so a loop over it costs what one over the raw pointer does.
+
+```scala
+val logits = Span.of(llama_get_logits_ith(ctx, -1), nVocab)   // Span[Float, Read]
+val best = (1 until logits.length).foldLeft(0)((b, i) => if logits(i) > logits(b) then i else b)
+```
+
+**Handles.** A binding declares one opaque type per C handle, inside the object that holds its
+`@extern` object, so the alias is transparent where the externs and their out-parameters are written
+and opaque everywhere else; a function that can return NULL is declared `| Null` and eliminated
+through `boilerplate.nullable`. Two handles that share an operation name meet the erasure clash every
+opaque type over one representation has, and one takes `@targetName`:
+
+```scala
+object sqlite:
+  opaque type Db = Ptr[Byte]
+  opaque type Stmt = Ptr[Byte]
+
+  @extern private object C:
+    def sqlite3_close(db: Db): CInt = extern
+    def sqlite3_finalize(stmt: Stmt): CInt = extern
+    def sqlite3_column_blob(stmt: Stmt, i: CInt): Ptr[Byte] | Null = extern
+    def sqlite3_column_bytes(stmt: Stmt, i: CInt): CInt = extern
+
+  extension (db: Db) def close(): CInt = C.sqlite3_close(db)
+  extension (stmt: Stmt)
+    @targetName("finalizeStmt") def close(): CInt = C.sqlite3_finalize(stmt)
+    def blob[A](i: Int)(f: Slice[Read]^ => A): A =
+      Slice.borrowing(C.sqlite3_column_blob(stmt, i), C.sqlite3_column_bytes(stmt, i))(f)
+```
+
+**Callbacks.** `Callbacks` keeps the Scala objects a C library calls back into, each named by a
+`Callbacks.Token` that C carries as its `void*` user data. A token names a slot and that slot's
+generation, so a token C keeps after its release finds nothing, never the slot's next occupant. A
+callback reads its object through `fold`, whose absent case is the value it returns to C - an
+exception must not unwind through C frames.
+
+```scala
+val collations = Callbacks.Shared[Collation]()
+
+val compare: CFuncPtr5[CVoidPtr, CInt, CVoidPtr, CInt, CVoidPtr, CInt] =
+  CFuncPtr5.fromScalaFunction { (data, n1, p1, n2, p2) =>
+    collations.fold(Callbacks.Token.of(data))(0)(c => c.compare(Slice.of(p1, n1), Slice.of(p2, n2)))
+  }
+val destroy: CFuncPtr1[CVoidPtr, Unit] =
+  CFuncPtr1.fromScalaFunction(data => { val _ = collations.release(Callbacks.Token.of(data)) })
+
+sqlite3_create_collation_v2(db, name, UTF8, collations.store(Collation()).toPtr, compare, destroy)
+```
+
+`Callbacks.Confined` serves one owning thread - an event loop's per-request holders - with no
+synchronisation and no allocation once grown. `Callbacks.Shared` serves look-ups from any thread, a
+C library's own included, with no lock and no allocation per look-up. `Shared.release` does not wait
+for a callback already running on another thread: release a token, and free what it names, only once
+C can no longer be inside the callback - after the call that runs it returns, or in the destructor C
+calls when it lets go of the user data, as above. A token from another registry finds nothing unless
+index and generation both match, a 2^-40 chance per stale look-up.
+
+**Aligned memory.** `NativeBuffer.allocate(length, alignment)` gives zeroed memory aligned for C,
+held until `free()`, which wipes it; work through `use` (a `Slice[Write]`) and `span` (a
+`Span[A, Write]`). The memory stays the buffer's from `allocate` to `free` even while only C holds
+its address - a `llama_batch`, a libuv request, a `SQLITE_STATIC` bind - and a view that outlives its
+scope reaches the buffer's own wiped memory, never another allocation's. `boilerplate-effect` adds
+`NativeBuffer.scoped(length, alignment)`, an `EffResource` freeing on release. The memory comes from
+the collector's heap, which Scala Native does not return to the operating system.
+
+| Member                                   | Description                                                 |
+|------------------------------------------|-------------------------------------------------------------|
+| `Span.of(ptr, n)` / `Span.writable(ptr, n)` / `Span.of(array)` | Read or writable element view       |
+| `take` / `drop` / `slice` / `apply` / `update` / `toArray` / `copyInto` | As for `Slice`, by element  |
+| `Callbacks.Confined[A]()` / `Callbacks.Shared[A]()` | One-thread or any-thread registry                |
+| `store(a)` / `fold(t)(absent)(present)` / `release(t)` | Register, look up, release                    |
+| `Callbacks.Token.of(data)` / `token.toPtr` | From and to C's `void*`                                    |
+| `NativeBuffer.allocate(n, alignment)`    | Zeroed aligned memory, held until `free()`                   |
+| `use(f)` / `span[A, B](f)` / `free()`    | Byte view, element view, wipe and release                    |
 
 ---
 
@@ -555,14 +660,27 @@ wrong padding, wrong alphabet, impossible lengths, and non-zero trailing bits ar
 so nothing keyed on the encoded string (a replay cache, a denylist, a unique-token column) can be
 bypassed by re-spelling it. `Hex.decode` alone accepts both letter cases (transcribed hex arrives
 in either) and documents that anything keyed on hex text must key on the decoded bytes instead.
-Encoders take `Slice` or `Array[Byte]`; decoders allocate a fresh `Array[Byte]` the caller owns -
-and may wipe.
+Encoders take any `Slice` or an `Array[Byte]`; decoders allocate a fresh `Array[Byte]` the caller
+owns - and may wipe.
+
+`UTF8` reads and writes UTF-8 over a view with no intermediate array: `decode` is strict (`Malformed`
+naming where the bytes stop being well-formed), `decodeLenient` replaces each ill-formed subpart with
+U+FFFD, and `scan` reports where well-formed bytes end - `WellFormed`, `Truncated(valid)` for a tail
+more bytes may complete, `IllFormed(valid)` - which is what a streaming reader needs to carry a split
+character into its next read. `encode(text, into)` writes into a writable view and returns the byte
+count, or `SliceError.OutOfBounds` carrying the length it needs.
+
+```scala
+UTF8.scan(view) match
+  case UTF8.Scan.Truncated(valid) => emit(UTF8.decodeLenient(view.take(valid))); carry(view.drop(valid))
+  case _                          => emit(UTF8.decodeLenient(view))
+```
 
 `Percent` covers RFC 3986 percent-encoding over UTF-8 with the keep-set as a predicate
 (`keepUnreserved` is the universal baseline; each URI component brings its own), and both decode
 disciplines the wire genuinely needs: `decode` is strict (`Malformed` on a truncated or non-hex
-escape - URI components), `decodeLenient` is total (invalid escapes pass through literally - form
-parsing).
+escape, or on escaped bytes that are not well-formed UTF-8 - URI components), `decodeLenient` is
+total (invalid escapes pass through literally and ill-formed UTF-8 becomes U+FFFD - form parsing).
 
 `ASCII` carries the locale-free operations wire parsers need: `lower`/`upper` (the Turkish
 dotless-i can never reach a protocol token), the RFC 9110 `isTokenChar`/`isToken` classes, the
@@ -767,7 +885,7 @@ yield user
 |--------------|---------------------------------------------------------------------------------|
 | Pure         | `from(Either)`, `from(Option, ifNone)`, `from(Try, ifFailure)`, `from(EitherT)` |
 | Effectful    | `lift(IO[Either])`, `lift(IO[Option], ifNone)`                                  |
-| Suspended    | `delay(=> Either)`, `defer(=> Eff)`, `suspend(=> A)`, `blocking`, `suspendBlocking` |
+| Suspended    | `delay(Either)`, `defer(=> Eff)`, `suspend(=> A)`, `blocking(Either)`, `suspendBlocking` |
 | Values       | `succeed`, `fail`, `unit`, `attempt`, `attempt(pf)`                             |
 | Temporal     | `sleep(duration)`, `monotonic`, `realTime`                                      |
 | Cancellation | `canceled`, `cede`, `never`                                                     |
@@ -778,6 +896,20 @@ yield user
 
 Entering the effect needs nothing beyond these and a raw `IO`: the supertype bound carries the
 lifting, so `Eff.succeed` and `Eff.fail` are the only constructors most code reaches for.
+
+**Status codes.** `delay` and `blocking` are inline and build one `IO` step, the argument evaluated
+each time the effect runs, so a C call's status code becomes a typed error at the cost of the call
+alone:
+
+```scala
+def step(stmt: Stmt): Eff[SqliteError, Boolean] =
+  Eff.blocking(sqlite3_step(stmt) match
+    case SQLITE_ROW  => Right(true)
+    case SQLITE_DONE => Right(false)
+    case rc          => Left(SqliteError(rc)))
+```
+
+A `Left` is raised from inside that step, so its error must be non-fatal, as every `TypedError` is.
 
 ### Eff combinators
 
@@ -796,7 +928,7 @@ lifting, so `Eff.succeed` and `Eff.fail` are the only constructors most code rea
 | Concurrency   | `start`, `race`, `both`, `background`                                        |
 | Temporal      | `delayBy(duration)`, `andWait(duration)`, `timed`, `timeout(dur, onTimeout)`, `timeoutTo(dur, fallback)` |
 | Executor      | `evalOn(ec)` - channel-neutral shift, `E` preserved                          |
-| Cancellation  | `onCancel(fin)`, `guarantee(fin)`, `guaranteeCase(fin)`                      |
+| Cancellation  | `onCancel(fin)`, `guarantee(fin)`, `guaranteeCase(fin)`, `cancelable(fin)`   |
 | Parallel      | `&>`, `<&`                                                                   |
 
 An `IO` argument needs no separate name: `IO[A]` is `Eff[Nothing, A]`, so `flatMap` with an `IO`
@@ -923,8 +1055,9 @@ simply does not use it.
 `RetryPolicy` is a pure value describing only pacing and bounds, so one policy is shareable across
 differently-typed effects: a backoff strategy (`constant`, `exponential`, `fullJitter`,
 `decorrelated`) refined by `withMaxAttempts` (total executions, unbounded when absent),
-`withMaxDelay` (per-attempt cap), and `withMaxCumulativeDelay` (total sleep budget - retrying stops
-rather than sleep beyond it).
+`withMaxDelay` (per-attempt cap), `withMaxCumulativeDelay` (total sleep budget - retrying stops
+rather than sleep beyond it), and `withResetAfter` (an attempt that ran at least that long before
+failing starts the schedule over).
 
 The `retry` overloads interpret it: `retryOn: E => Boolean` selects which typed errors are worth
 retrying, and `onRetry: (attempt, error, nextDelay) => IO[Unit]` observes each retry before its
@@ -936,6 +1069,15 @@ import scala.concurrent.duration.*
 val policy = RetryPolicy.fullJitter(100.millis).withMaxAttempts(5).withMaxDelay(2.seconds)
 val retried: Eff[AppError, User] =
   Eff.retry(workflow, policy, { case _: AppError.NotFound => true; case _: AppError.Invalid => false })
+```
+
+**Supervising a long-running worker.** With `withResetAfter`, `retry` restarts a worker after each
+failure that follows a healthy run, from the first delay with a fresh budget, while a worker that
+fails at once still backs off and stops at its bounds. Typed failures restart it; a defect is a bug
+and propagates.
+
+```scala
+val supervised = Eff.retry(worker, RetryPolicy.exponential(1.second).withMaxAttempts(5).withResetAfter(10.minutes))
 ```
 
 ### Pool
@@ -968,10 +1110,21 @@ lets `invalidate` name one of several live entries. An opaque handle type over a
 Retrying is composed rather than configured - `EffResource.retry(create, policy)` on the factory,
 which is the same `RetryPolicy` everything else uses, so the pool has no policy of its own.
 
+**Checking and resetting entries.** `Pool.Hooks` checks an idle entry's health before a lease and
+resets an entry as it comes back - after success, a typed failure and cancellation alike - before any
+waiting lease can receive it. `false` from either destroys the entry; a reset that raises destroys it
+too, and the defect propagates from the releasing lease. Resetting on return, not on the next lease,
+is what releases a statement's read transaction while the entry sits idle:
+
+```scala
+Pool(prepare(db, sql), Pool.Config(4), Pool.Hooks.reset(stmt => Eff.suspend(stmt.reset() == SQLITE_OK)))
+```
+
 | Member                          | Description                                                     |
 |---------------------------------|-----------------------------------------------------------------|
 | `Pool(create, config)`          | A pool over `create`, closed with its own scope                 |
-| `Pool(create, config, healthy)` | As above, checking an idle entry before lending it              |
+| `Pool(create, config, hooks)`   | As above, checking entries before a lease and resetting them on return |
+| `Hooks.healthy(f)` / `Hooks.reset(f)` | One hook; `withHealthy`/`withReset` add the other         |
 | `pool.lease`                    | `EffResource[E \| Exhausted, A]` - an entry for the scope        |
 | `pool.invalidate(a)`            | Destroy the leased `a` on return instead of reusing it          |
 | `Pool.stats(pool)`              | Idle, in-use, and waiting counts                                |
@@ -982,8 +1135,8 @@ which is the same `RetryPolicy` everything else uses, so the pool has no policy 
 `Exhaustion.Fail` raises `Exhausted(capacity)` as soon as every entry is in use; `Wait(deadline)`
 queues the lease and raises at the deadline instead. Waiters are served in arrival order, and a
 cancelled waiter leaks no capacity. A typed failure *during use* is not evidence the entry is
-broken, so it is returned like any other - `invalidate` and the health check are the explicit seams
-for saying otherwise.
+broken, so it is returned like any other - `invalidate` and the hooks are the explicit seams for
+saying otherwise.
 
 ### cats interop
 
@@ -1087,8 +1240,8 @@ import boilerplate.Secret
 Secret.scoped(32)(fillWithRandomBytes).use(key => key.useEff(view => sign(view, message)))
 ```
 
-For a borrowed `Slice` that must be erased when a scope ends, `IO[Slice].wiping` runs a scoped read
-and then erases - on success, typed error, or cancellation:
+For a borrowed `Slice` that must be erased when a scope ends, `IO[Slice[Write]].wiping` runs a scoped
+use and then erases - on success, typed error, or cancellation:
 
 ```scala
 IO(Slice.of(material.toArray)).wiping(view => digest(view))
@@ -1098,6 +1251,35 @@ Keep the copy allocation inside the acquire, so the slice is erased from the mom
 takes a continuation rather than yielding a resource for a reason: a `Resource` has no binder to
 scope the view to its `use`, so it could hand the slice out to be read after the wipe. Here the view
 cannot escape - the same enforcement `Secret.use` gets.
+
+### Lending a view across an effect
+
+A view lent to a continuation that returns an effect - `wiping`, `useEff`, or a binding's own
+`read(f: Slice[Write]^ => Eff[E, A])` - is valid until the effect the continuation returns completes,
+so the view may be read, written and forwarded while that effect runs. Under
+`import language.experimental.captureChecking` returning the view, a view re-sliced from it or a
+closure over it, or storing it in a `Ref`, does not compile. A fiber started inside the continuation
+is not tracked: it must not outlive the returned effect, or it reads memory the lender has reclaimed.
+
+### Cancelling a blocking C call
+
+A blocking C call cannot be interrupted, so cancelling the fiber running it waits for the call to
+finish. `cancelable(fin)` runs `fin` on cancel and then waits for the step, so `fin` is what makes the
+call return. It must leave state the call reads whenever it starts, since a cancel can land before the
+call begins: for SQLite, a flag the statement's progress handler polls through a `Callbacks.Shared`
+token, installed inside the blocking step before `sqlite3_step` and fresh for each operation, rather
+than `sqlite3_interrupt` alone, which a statement's first step clears; for llama, the flag its abort
+callback reads.
+
+```scala
+def step(db: Db, stmt: Stmt): Eff[SqliteError, Boolean] =
+  Eff.suspend(new AtomicBoolean(false)).flatMap { stop =>
+    Eff.blocking {
+      db.interruptWhen(stop) // this operation's flag, read by the progress handler
+      status(sqlite3_step(stmt))
+    }.cancelable(Eff.suspend(stop.set(true)))
+  }
+```
 
 ### Fibre join extensions
 

@@ -160,6 +160,17 @@ class EffSuite extends CatsEffectSuite:
       assertEquals(r, Right(42))
       assertEquals(l, Left(Closed))
 
+  test("delay and blocking evaluate their argument on every run, inside the effect"):
+    var count = 0 // scalafix:ok DisableSyntax.var
+    val delayed = Eff.delay[IOError, Int] { count += 1; Right(count) }
+    val blocked = Eff.blocking[IOError, Int] { count += 1; Right(count) }
+    for
+      a <- run(delayed)
+      b <- run(delayed)
+      c <- run(blocked)
+      d <- run(blocked)
+    yield assertEquals((a, b, c, d), (Right(1), Right(2), Right(3), Right(4)))
+
   test("blocking and suspendBlocking run on the blocking pool"):
     for
       r <- run(Eff.blocking[IOError, Int](Right(7)))

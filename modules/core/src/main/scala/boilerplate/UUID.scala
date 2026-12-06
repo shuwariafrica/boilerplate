@@ -47,16 +47,16 @@ object UUID:
   /** All 128 bits one - RFC 9562's "end of list" sentinel. */
   val max: UUID = new UUID(-1L, -1L)
 
-  private def read(bytes: Slice^): UUID = new UUID(bytes.readBE[Long](0), bytes.readBE[Long](8))
+  private def read(bytes: Slice[Read]^): UUID = new UUID(bytes.readBE[Long](0), bytes.readBE[Long](8))
 
   /** The 16 octets as a UUID, verbatim: no version or variant bit is touched. */
-  def of(bytes: Slice^): Either[ValueCodec.Invalid, UUID] =
+  def of(bytes: Slice[Read]^): Either[ValueCodec.Invalid, UUID] =
     if bytes.length != 16 then Left(ValueCodec.Invalid("a UUID is 16 bytes")) else Right(read(bytes))
 
   /** Version 4 over 16 caller-supplied random bytes: the version nibble of octet 6 and the variant
     * bits of octet 8 are overwritten, and the other 122 bits are kept as given.
     */
-  def v4(random: Slice^): UUID =
+  def v4(random: Slice[Read]^): UUID =
     require(random.length == 16, "v4 takes 16 random bytes")
     val u = read(random)
     new UUID((u.hi & 0xffffffffffff0fffL) | 0x0000000000004000L, (u.lo & 0x3fffffffffffffffL) | 0x8000000000000000L)
@@ -65,7 +65,7 @@ object UUID:
     * The first six random bytes are discarded - the timestamp occupies them. `unixMillis` must fit
     * the RFC's 48 unsigned bits, since a wider value would silently lose its high end.
     */
-  def v7(unixMillis: Long, random: Slice^): UUID =
+  def v7(unixMillis: Long, random: Slice[Read]^): UUID =
     require(random.length == 16, "v7 takes 16 random bytes")
     require(unixMillis >= 0L && unixMillis < (1L << 48), "v7 takes a Unix millisecond timestamp within 48 unsigned bits")
     val u = read(random)
@@ -140,7 +140,7 @@ object UUID:
     /** Writes the 16 big-endian octets into the start of `dst`, which must hold at least 16 bytes -
       * the allocation-free path into a wire buffer.
       */
-    def copyInto(dst: Slice^): Unit =
+    def copyInto(dst: Slice[Write]^): Unit =
       require(dst.length >= 16, "a UUID needs 16 bytes")
       dst.writeBE[Long](0, u.hi)
       dst.writeBE[Long](8, u.lo)

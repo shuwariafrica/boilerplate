@@ -174,16 +174,28 @@ object Eff extends EffInstances:
   /** Suspends evaluation until demanded. */
   def defer[E <: Throwable, A](thunk: => Eff[E, A]): Eff[E, A] = IO.defer(thunk)
 
-  /** Suspends a side-effecting computation that yields an `Either[E, A]`; for an infallible side
-    * effect use [[suspend]].
+  /** Suspends a side-effecting computation that yields an `Either[E, A]`, such as a C call's status
+    * code mapped to a typed error; for an infallible side effect use [[suspend]]. `ea` is evaluated
+    * each time the effect runs, as one `IO.delay` step: a `Left` is raised from inside it, so `E`
+    * must be non-fatal, as every `TypedError` is.
     */
-  def delay[E <: Throwable, A](ea: => Either[E, A]): Eff[E, A] = lift(IO.delay(ea))
+  inline def delay[E <: Throwable, A](inline ea: Either[E, A]): Eff[E, A] =
+    IO.delay(ea match
+      case Right(a) => a
+      case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
+    )
 
   /** Suspends a synchronous side effect as a success value; for typed errors use [[delay]]. */
   def suspend[A](thunk: => A): UEff[A] = IO.delay(thunk)
 
-  /** As [[delay]], on the blocking thread pool - for synchronous work that blocks a thread. */
-  def blocking[E <: Throwable, A](ea: => Either[E, A]): Eff[E, A] = lift(IO.blocking(ea))
+  /** As [[delay]], on the blocking thread pool - for synchronous work that blocks a thread. A
+    * blocking step cannot be interrupted: to make cancellation reach it, pair it with `cancelable`.
+    */
+  inline def blocking[E <: Throwable, A](inline ea: Either[E, A]): Eff[E, A] =
+    IO.blocking(ea match
+      case Right(a) => a
+      case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
+    )
 
   /** As [[suspend]], on the blocking thread pool - for synchronous work that blocks a thread. */
   def suspendBlocking[A](thunk: => A): UEff[A] = IO.blocking(thunk)
@@ -403,6 +415,11 @@ object Eff extends EffInstances:
     import scala.concurrent.duration.Duration
     import RetryPolicy.Backoff
 
+    // Decorrelated jitter's recurrence starts from the base; every other strategy ignores `prev`.
+    val prev0 = policy.backoff match
+      case Backoff.Decorrelated(base, _) => base
+      case _                             => Duration.Zero
+
     def delayFor(attempt: Int, prev: FiniteDuration, rnd: Long): (FiniteDuration, Long) =
       policy.backoff match
         case Backoff.Constant(d)                  => (d, rnd)
@@ -424,30 +441,36 @@ object Eff extends EffInstances:
     // a defect once enough delay accumulates (both operands are non-negative, so a negative sum
     // is the overflow signal).
     def loop(attempt: Int, prev: FiniteDuration, cumulativeNanos: Long, rnd: Long): IO[A] =
-      (eff: IO[A]).handleErrorWith { t =>
-        if !et.test(t) then IO.raiseError(t)
-        else
-          val e = t.asInstanceOf[E] // scalafix:ok DisableSyntax.asInstanceOf
-          if !retryOn(e) then IO.raiseError(e)
-          else if policy.maxAttempts.exists(attempt >= _) then IO.raiseError(e)
-          else
-            val (raw, rnd2) = delayFor(attempt, prev, rnd)
-            val capped = policy.maxDelay.fold(raw)(cap => if raw > cap then cap else raw)
-            val sum = cumulativeNanos + capped.toNanos
-            val nextCumulativeNanos = if sum < 0 then Long.MaxValue else sum
-            if policy.maxCumulativeDelay.exists(budget => nextCumulativeNanos > budget.toNanos) then IO.raiseError(e)
-            else
-              val slept =
-                if capped > Duration.Zero then IO.sleep(capped).flatMap(_ => loop(attempt + 1, capped, nextCumulativeNanos, rnd2))
-                else loop(attempt + 1, capped, nextCumulativeNanos, rnd2)
-              onRetry(attempt, e, capped).flatMap(_ => slept)
-          end if
-      }
+      policy.resetAfter match
+        case None    => (eff: IO[A]).handleErrorWith(t => failed(t, attempt, prev, cumulativeNanos, rnd))
+        case Some(d) =>
+          // An attempt that ran for `d` before failing was a healthy run: the schedule starts over.
+          IO.monotonic.flatMap { started =>
+            (eff: IO[A]).handleErrorWith { t =>
+              IO.monotonic.flatMap { ended =>
+                if ended - started >= d then failed(t, 1, prev0, 0L, rnd) else failed(t, attempt, prev, cumulativeNanos, rnd)
+              }
+            }
+          }
 
-    // Decorrelated jitter's recurrence starts from the base; every other strategy ignores `prev`.
-    val prev0 = policy.backoff match
-      case Backoff.Decorrelated(base, _) => base
-      case _                             => Duration.Zero
+    def failed(t: Throwable, attempt: Int, prev: FiniteDuration, cumulativeNanos: Long, rnd: Long): IO[A] =
+      if !et.test(t) then IO.raiseError(t)
+      else
+        val e = t.asInstanceOf[E] // scalafix:ok DisableSyntax.asInstanceOf
+        if !retryOn(e) then IO.raiseError(e)
+        else if policy.maxAttempts.exists(attempt >= _) then IO.raiseError(e)
+        else
+          val (raw, rnd2) = delayFor(attempt, prev, rnd)
+          val capped = policy.maxDelay.fold(raw)(cap => if raw > cap then cap else raw)
+          val sum = cumulativeNanos + capped.toNanos
+          val nextCumulativeNanos = if sum < 0 then Long.MaxValue else sum
+          if policy.maxCumulativeDelay.exists(budget => nextCumulativeNanos > budget.toNanos) then IO.raiseError(e)
+          else
+            val slept =
+              if capped > Duration.Zero then IO.sleep(capped).flatMap(_ => loop(attempt + 1, capped, nextCumulativeNanos, rnd2))
+              else loop(attempt + 1, capped, nextCumulativeNanos, rnd2)
+            onRetry(attempt, e, capped).flatMap(_ => slept)
+        end if
 
     // Seeded inside the effect so each RUN reseeds - re-running a shared program value must not
     // replay one jitter sequence.
@@ -715,6 +738,14 @@ object Eff extends EffInstances:
 
     /** Ensures `fin` runs after this computation regardless of outcome. */
     def guarantee[E2 <: Throwable](fin: Eff[E2, Unit]): Eff[E | E2, A] = (self: IO[A]).guarantee(fin)
+
+    /** This computation, made cancellable from outside when it cannot be interrupted itself, such
+      * as a blocking C call: cancelling runs `fin`, which must make the computation return, and
+      * then waits for it. `fin` must leave state the computation reads whenever it starts, since a
+      * cancel can land before the C call begins: for SQLite, a flag its progress handler polls,
+      * rather than `sqlite3_interrupt` alone, which a statement's first step clears.
+      */
+    def cancelable(fin: UEff[Unit]): Eff[E, A] = (self: IO[A]).cancelable(fin)
 
     /** Delays execution of this computation by `duration`. */
     def delayBy(duration: FiniteDuration): Eff[E, A] = (self: IO[A]).delayBy(duration)

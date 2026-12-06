@@ -233,8 +233,61 @@ jobs:
       - name: Set up Coursier cache
         uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
 
-      - name: Check
-        run: sbt --server check
+      - name: Check formatting
+        id: formatting
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "scalafmtCheckAll; scalafmtSbtCheck"
+
+      - name: Check linting
+        id: linting
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "scalafixAll --check"
+
+      - name: Check file headers
+        id: headers
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "headerCheckAll"
+
+      - name: Check the capture-checked exclusion list
+        id: exclusions
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "checkCaptureCheckedExclusions"
+
+      - name: Check inline by-name parameters in capture-checked sources
+        id: inline
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "checkCaptureCheckedInline"
+
+      - name: Check the capture-checking escape fixture
+        id: escapes
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "checkCaptureEscapes"
+
+      - name: Check the analysis steps against project/Checks.scala
+        id: workflow
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "checkWorkflow"
+
+      # Every check above runs whatever the others did; this step names each one that failed.
+      - name: Report failed checks
+        if: always()
+        shell: bash
+        run: |
+          .github/scripts/report-checks.sh \
+            "formatting=${{ steps.formatting.outcome }}" \
+            "linting=${{ steps.linting.outcome }}" \
+            "file headers=${{ steps.headers.outcome }}" \
+            "the capture-checked exclusion list=${{ steps.exclusions.outcome }}" \
+            "inline by-name parameters in capture-checked sources=${{ steps.inline.outcome }}" \
+            "the capture-checking escape fixture=${{ steps.escapes.outcome }}" \
+            "the analysis steps against project/Checks.scala=${{ steps.workflow.outcome }}"
 
   snapshot:
     name: "publish / snapshot"

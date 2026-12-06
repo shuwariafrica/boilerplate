@@ -102,6 +102,11 @@ class CodecSuite extends FunSuite:
     assert(Percent.decode("%2").isLeft, "truncated escape must be rejected")
     assert(Percent.decode("%GG").isLeft, "non-hex escape must be rejected")
 
+  test("Percent strict decode refuses escapes that are not well-formed UTF-8; lenient decode replaces them"):
+    assertEquals(Percent.decode("a%FFb").left.map(_.getMessage), Left("ill-formed UTF-8 sequence at byte 1"))
+    assertEquals(Percent.decode("a%E2%82").left.map(_.getMessage), Left("truncated UTF-8 sequence at byte 1"))
+    assertEquals(Percent.decodeLenient("a%FFb"), "a\uFFFDb")
+
   test("Percent strict decode passes raw non-ASCII input through"):
     assertEquals(Percent.decode("café"), Right("café"))
 

@@ -37,7 +37,8 @@ import scala.language.experimental.captureChecking
   * use" exactly as it does against a scoped read.
   *
   * The class is a bare carrier; every operation lives as an extension in [[Secret$ Secret]]. Construct
-  * with [[Secret$.fill fill]], read with `use`, erase with `destroy`.
+  * with [[Secret$.fill fill]], [[Secret$.of of]] or [[Secret$.adopt adopt]], read with `use`, erase with
+  * `destroy`.
   */
 final class Secret private (private val bytes: Array[Byte]) derives CanEqual:
   // One atomic cell carries the whole lifecycle: 0 idle, n > 0 that many concurrent reads in
@@ -78,7 +79,7 @@ object Secret:
     * the result. The buffer exists only inside the carrier, so no unwiped copy is left behind; if
     * `init` throws, the buffer is erased before the throwable propagates.
     */
-  def fill(size: Int)(init: Slice^ => Unit): Secret =
+  def fill(size: Int)(init: Slice[Write]^ => Unit): Secret =
     require(size >= 0, "secret size")
     val buffer = new Array[Byte](size)
     try init(Slice.of(buffer))
@@ -92,19 +93,27 @@ object Secret:
   /** Copies `source` into a new carrier. The source stays the caller's: nothing here aliases it,
     * and erasing it once the copy exists is the caller's to do.
     */
-  def of(source: Slice^): Secret =
+  def of(source: Slice[Read]^): Secret =
     fill(source.length)(destination => { val _ = source.copyInto(destination) })
 
+  /** Copies `source` into a new carrier and wipes `source`, so the carrier holds the only copy - for key
+    * bytes a backend hands over in its own buffer. `source` is wiped whether or not the copy succeeds.
+    */
+  def adopt(source: Slice[Write]^): Secret =
+    try of(source)
+    finally source.wipe()
+
   extension (s: Secret)
-    /** Runs `f` on a view of the bytes, valid for that call alone - the only read path.
+    /** Runs `f` on a read view of the bytes, valid for that call alone - the only read path. The view
+      * cannot be written through its operations.
       *
-      * The `Slice^` continuation makes that enforced rather than documented: under
+      * The `Slice[Read]^` continuation makes that enforced rather than documented: under
       * `import language.experimental.captureChecking` at the call site, letting the view escape `f`
       * is a compile error, and so is letting a view re-sliced from it escape. Reading a destroyed
       * secret raises `IllegalStateException` rather than silently returning zeroes, and a concurrent
       * [[destroy]] cannot erase the bytes mid-read.
       */
-    def use[A](f: Slice^ => A): A =
+    def use[A](f: Slice[Read]^ => A): A =
       enter(s)
       try unguarded(s)(f)
       finally exit(s)
@@ -133,7 +142,7 @@ object Secret:
   private[boilerplate] def exit(s: Secret): Unit =
     val _ = s.state.decrementAndGet()
 
-  private[boilerplate] def unguarded[A](s: Secret)(f: Slice^ => A): A = f(Slice.of(s.bytes))
+  private[boilerplate] def unguarded[A](s: Secret)(f: Slice[Read]^ => A): A = f(Slice.of(s.bytes))
 
   @tailrec private def erase(s: Secret): Unit =
     val current = s.state.get()

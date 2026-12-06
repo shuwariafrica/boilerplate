@@ -10,8 +10,9 @@ import scalafix.sbt.ScalafixPlugin
 import scalafix.sbt.ScalafixPlugin.autoImport.*
 import xsbti.FileConverter
 
-/** The build's own logic: the settings every published module takes, the `check`, `format` and
-  * `testFull` gates, and the verification machinery for the capture-checked sources.
+/** The build's own logic: the settings every published module takes, the `format` and `testFull`
+  * aliases, the `check` command over [[Checks]], and the verification machinery for the
+  * capture-checked sources.
   */
 object BoilerplateBuild extends AutoPlugin:
 
@@ -44,7 +45,7 @@ object BoilerplateBuild extends AutoPlugin:
   import autoImport.*
 
   override def projectSettings: Seq[Setting[?]] =
-    List(scalafmtDetailedError := true, scalafmtPrintDiff := true) ++ fixtureSettings
+    List(scalafmtDetailedError := true, scalafmtPrintDiff := true) ++ fixtureSettings ++ Checks.settings
 
   override def globalSettings: Seq[Setting[?]] =
     // `test` is `testQuick` on sbt 2 (sbt's own Defaults.scala: `test := testQuick.evaluated`), so on
@@ -55,11 +56,7 @@ object BoilerplateBuild extends AutoPlugin:
       "boilerplate-aggregate/Test/testOnly *; boilerplate-aggregateJS/Test/testOnly *; boilerplate-aggregateNative/Test/testOnly *"
     ) ++
       addCommandAlias("format", "scalafixAll; scalafmtAll; scalafmtSbt; headerCreateAll") ++
-      addCommandAlias(
-        "check",
-        "scalafixAll --check; scalafmtCheckAll; scalafmtSbtCheck; headerCheckAll; " +
-          "checkCaptureCheckedExclusions; checkCaptureCheckedInline; checkCaptureEscapes"
-      )
+      List(commands ++= Checks.commands)
 
   private def compilerOptions = List(
     "-language:experimental.macros",
@@ -218,40 +215,75 @@ object BoilerplateBuild extends AutoPlugin:
 
   // (label, source body, expected diagnostic fragment - empty means it must compile cleanly)
   private def nativeEscapes = List(
-    ("borrowed view returned", "def f(p: Ptr[Byte]): Slice = Slice.borrowing(p, 4)(v => v)", "outlives its scope"),
-    ("borrowed view in a container", "def f(p: Ptr[Byte]): List[Slice] = Slice.borrowing(p, 4)(v => List(v))", "outlives its scope"),
-    ("re-sliced view returned", "def f(p: Ptr[Byte]): Slice = Slice.borrowing(p, 4)(v => v.take(2))", "outlives its scope"),
-    ("chained re-slice returned", "def f(p: Ptr[Byte]): Slice = Slice.borrowing(p, 4)(v => v.drop(1).take(1))", "outlives its scope"),
+    ("borrowed view returned", "def f(p: Ptr[Byte]): Slice[Read] = Slice.borrowing(p, 4)(v => v)", "outlives its scope"),
+    ("borrowed view in a container", "def f(p: Ptr[Byte]): List[Slice[Read]] = Slice.borrowing(p, 4)(v => List(v))", "outlives its scope"),
+    ("re-sliced view returned", "def f(p: Ptr[Byte]): Slice[Read] = Slice.borrowing(p, 4)(v => v.take(2))", "outlives its scope"),
+    ("chained re-slice returned", "def f(p: Ptr[Byte]): Slice[Read] = Slice.borrowing(p, 4)(v => v.drop(1).take(1))", "outlives its scope"),
     (
       "derived view inside an Either",
-      "def f(p: Ptr[Byte]): Either[SliceError, Slice] = Slice.borrowing(p, 4)(v => v.sliceOrError(0, 2))",
+      "def f(p: Ptr[Byte]): Either[SliceError, Slice[Read]] = Slice.borrowing(p, 4)(v => v.sliceOrError(0, 2))",
       "outlives its scope"
     ),
-    ("secret view re-sliced out of use", "def f: Slice = Secret.fill(4)(_ => ()).use(v => v.take(2))", "outlives its scope"),
+    ("secret view re-sliced out of use", "def f: Slice[Read] = Secret.fill(4)(_ => ()).use(v => v.take(2))", "outlives its scope"),
     // `init` returns Unit, so the only way out is the closure - the shape a reader most easily takes
     // for safe, and the one an `inline` on `fill` would silently open.
     (
       "fill view stashed by the closure",
-      "def f(): Option[Slice] = { var stash: Option[Slice] = None; val _ = Secret.fill(4)(v => stash = Some(v)); stash }",
+      "def f(): Option[Slice[Write]] = { var stash: Option[Slice[Write]] = None; val _ = Secret.fill(4)(v => stash = Some(v)); stash }",
       "cannot flow into capture set"
+    ),
+    ("buffer view returned", "def f(b: NativeBuffer): Slice[Write] = b.use(v => v)", "outlives its scope"),
+    ("buffer element view returned",
+     "def f(b: NativeBuffer): Span[Float, Write] = b.span[Float, Span[Float, Write]](s => s)",
+     "cannot flow into capture set"
     )
   )
 
   private def effectEscapes = List(
-    ("wiping view through Eff.succeed", "val x: Eff[Nothing, Slice] = acquire.wiping(v => Eff.succeed(v))", "outlives its scope"),
-    ("wiping view through IO", "val x: Eff[Nothing, Slice] = acquire.wiping(v => IO.pure(v))", "outlives its scope"),
-    ("useEff view through Eff.succeed", "val x: Eff[Nothing, Slice] = secret.useEff(v => Eff.succeed(v))", "outlives its scope"),
-    ("useEff view through IO", "val x: Eff[Nothing, Slice] = secret.useEff(v => IO.pure(v))", "outlives its scope"),
+    ("wiping view through Eff.succeed", "val x: Eff[Nothing, Slice[Write]] = acquire.wiping(v => Eff.succeed(v))", "outlives its scope"),
+    ("wiping view through IO", "val x: Eff[Nothing, Slice[Write]] = acquire.wiping(v => IO.pure(v))", "outlives its scope"),
+    ("wiping sub-view through Eff.succeed", "val x = acquire.wiping(v => Eff.succeed(v.drop(1)))", "outlives its scope"),
+    ("wiping closure over the view", "val x = acquire.wiping(v => Eff.succeed(() => v(0)))", "outlives its scope"),
+    (
+      "wiping view stored in a Ref",
+      "def f(ref: Ref[IO, Option[Slice[Read]]]): Eff[Nothing, Unit] = acquire.wiping(v => (ref.set(Some(v)): Eff[Nothing, Unit]))",
+      "Found:    Some["
+    ),
+    ("useEff view through Eff.succeed", "val x: Eff[Nothing, Slice[Read]] = secret.useEff(v => Eff.succeed(v))", "outlives its scope"),
+    ("useEff view through IO", "val x: Eff[Nothing, Slice[Read]] = secret.useEff(v => IO.pure(v))", "outlives its scope"),
     // Protected today by delegating to the non-inline `Secret.fill`; the row gates the contract, so
     // reimplementing `scoped` to allocate its own buffer cannot silently drop the protection.
     (
       "scoped view stashed by the closure",
-      "def f(): Option[Slice] = { var stash: Option[Slice] = None; val _ = Secret.scoped(4)(v => stash = Some(v)); stash }",
+      "def f(): Option[Slice[Write]] = { var stash: Option[Slice[Write]] = None; val _ = Secret.scoped(4)(v => stash = Some(v)); stash }",
       "cannot flow into capture set"
     ),
+    ("POSITIVE: a copy outlives the borrow",
+     "val x: Eff[Nothing, List[Byte]] = acquire.wiping(v => Eff.succeed(v.drop(1).toArray.toList))",
+     ""
+    ),
+    ("POSITIVE: a read while the effect runs", "val x: Eff[Nothing, Int] = acquire.wiping(v => Eff.suspend(v.toArray.length))", ""),
+    ("POSITIVE: an in-place write while the effect runs", "val x: Eff[Nothing, Unit] = acquire.wiping(v => Eff.suspend(v.update(0, 1)))", ""),
     (
-      "POSITIVE: a copy outlives the borrow",
-      "val x: Eff[Nothing, List[Byte]] = acquire.wiping(v => Eff.succeed(v.drop(1).toArray.toList))",
+      "POSITIVE: a chain of effects reading the view",
+      "val x: Eff[Nothing, Int] = acquire.wiping(v => Eff.suspend(v(0)).flatMap(b => Eff.succeed(b + v.length)))",
+      ""
+    ),
+    (
+      "POSITIVE: forwarding the view to another reader",
+      "def forward(s: Slice[Read]^): Eff[Nothing, Int] = Eff.suspend(s.length); val x = acquire.wiping(v => forward(v))",
+      ""
+    ),
+    (
+      "POSITIVE: a permission-polymorphic lender",
+      "def lend[P <: Read, A](view: Slice[P])(f: Slice[P]^ => Eff[Nothing, A]): Eff[Nothing, A] = f(view); val x = lend(Slice.of(Array[Byte](1)): Slice[Read])(v => Eff.succeed(v.length))",
+      ""
+    ),
+    // An inline method with a by-name parameter in a capture-checked library file crashes a
+    // capture-checked caller (scala/scala3#26783): the library's inline surface must compile from one.
+    (
+      "POSITIVE: a capture-checked caller of the inline surface",
+      "def p(x: String | Null): String = x.getOrElse(\"absent\"); def q(x: String | Null): Int = x.fold(0)(_.length); def u(x: String | Null): Option[String] = x.option; def r(s: Slice[Read]^): Int = s.readBE[Int](0) + s.readLE[Short](4); val d: Eff[Nothing, Int] = Eff.delay(Right(1)); val b: Eff[Nothing, Int] = Eff.blocking(Right(1))",
       ""
     )
   )
@@ -268,10 +300,14 @@ object BoilerplateBuild extends AutoPlugin:
     s"""package boilerplate.effect
        |import scala.language.experimental.captureChecking
        |import cats.effect.IO
+       |import cats.effect.Ref
+       |import boilerplate.Read
        |import boilerplate.Secret
        |import boilerplate.Slice
+       |import boilerplate.Write
+       |import boilerplate.nullable.*
        |object CaptureEscape:
-       |  val acquire: IO[Slice] = IO(Slice.of(Array[Byte](1, 2, 3)))
+       |  val acquire: IO[Slice[Write]] = IO(Slice.of(Array[Byte](1, 2, 3)))
        |  val secret = Secret.fill(4)(_ => ())
        |  $body
        |""".stripMargin

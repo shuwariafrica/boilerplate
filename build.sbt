@@ -98,13 +98,23 @@ val `boilerplate-native` =
     .settings(libraryDependencies ++= testDependencies.value)
     .settings(SNX.classified := true)
 
+// An unpublished project, so its check runs as a test binary of its own (CHeldBufferSuite says why).
+val `boilerplate-c-held-buffers` =
+  project
+    .in(file("modules/c-held-buffers"))
+    .enablePlugins(SNXPlugin)
+    .dependsOn(boilerplate.snxNative(scala3))
+    .settings(boilerplateModule)
+    .settings(libraryDependencies ++= testDependencies.value)
+    .settings(publish / skip := true)
+
 val `boilerplate-aggregate` =
   projectMatrix
     .in(file("."))
     .settings(publish / skip := true)
     .jvmPlatform(Seq(scala3))
     .jsPlatform(Seq(scala3))
-    .snxPlatform(Seq(scala3), Seq.empty, _.aggregate(`boilerplate-native`))
+    .snxPlatform(Seq(scala3), Seq.empty, _.aggregate(`boilerplate-native`, `boilerplate-c-held-buffers`))
     .aggregate(boilerplate)
     .aggregate(`boilerplate-effect`)
     .aggregate(`boilerplate-fs2`)

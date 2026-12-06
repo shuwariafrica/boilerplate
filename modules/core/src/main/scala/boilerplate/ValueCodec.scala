@@ -141,6 +141,6 @@ object ValueCodec:
   /** Refused: a borrowed view must not be encoded past its lifetime. Summoning this is a compile
     * error.
     */
-  inline given slice: ValueCodec[Slice] =
+  inline given slice: [P <: Read] => ValueCodec[Slice[P]] =
     scala.compiletime.error("a ValueCodec[Slice] must not exist: a borrowed view must not be encoded past its lifetime")
 end ValueCodec
