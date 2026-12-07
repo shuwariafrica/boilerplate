@@ -308,11 +308,15 @@ class OpaqueTypeSuite extends FunSuite:
       """
       boilerplate.NonEmptyString.wrap("")
       """
-    assert(errors.nonEmpty, "wrap was accessible outside its companion")
+    assert(errors.exists(_.message.contains("protected method wrap can only be accessed from object NonEmptyString")),
+           errors.map(_.message).mkString("\n")
+    )
 
   test("validate is protected - a consumer reaches it only through the doors"):
     val errors = scala.compiletime.testing.typeCheckErrors("""boilerplate.Label.validate("a")""")
-    assert(errors.nonEmpty, "validate was accessible outside its companion")
+    assert(errors.exists(_.message.contains("protected method validate can only be accessed from object Label")),
+           errors.map(_.message).mkString("\n")
+    )
 
   test("an author-scoped trusted seam over wrap constructs without validation"):
     assertEquals(SecretToken.trusted("").value, "")
@@ -492,24 +496,41 @@ class OpaqueTypeSuite extends FunSuite:
 
   test("Wire's codec carries the companion's error member exactly"):
     val _ = summon[ValueCodec.Aux[PasswordHash, HashError]]
-    assert(!scala.compiletime.testing.typeChecks("summon[boilerplate.ValueCodec.Aux[boilerplate.PasswordHash, Nothing]]"))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("summon[boilerplate.ValueCodec.Aux[boilerplate.PasswordHash, Nothing]]")
+        .exists(_.message.contains("No given instance of type boilerplate.ValueCodec.Aux[boilerplate.PasswordHash, Nothing]"))
+    )
 
   test("the derived codecs encode through value"):
     assertEquals(summon[ValueCodec[Label]].encode(Label("edge-1")), "edge-1")
     assertEquals(summon[ValueCodec[Hostname]].encode(Hostname("example.com")), "example.com")
 
   test("Wire has one door: there is no of for a type whose representation is its wire text"):
-    assert(!scala.compiletime.testing.typeChecks("""boilerplate.PasswordHash.of("x")"""))
-    assert(!scala.compiletime.testing.typeChecks("""boilerplate.PasswordHash.ofUnsafe("x")"""))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("""boilerplate.PasswordHash.of("x")""")
+        .exists(_.message.contains("value of is not a member of object boilerplate.PasswordHash"))
+    )
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("""boilerplate.PasswordHash.ofUnsafe("x")""")
+        .exists(_.message.contains("value ofUnsafe is not a member of object boilerplate.PasswordHash"))
+    )
 
   test("Wire's literal door validates at compile time"):
-    assert(!scala.compiletime.testing.typeChecks("""boilerplate.PasswordHash("")"""))
+    assert(
+      scala.compiletime.testing.typeCheckErrors("""boilerplate.PasswordHash("")""").exists(_.message.contains("PasswordHash cannot be empty"))
+    )
     assertEquals(PasswordHash("$argon2id$x").value, "$argon2id$x")
 
   test("Codec's self-type rejects a companion whose representation is not the one it names"):
     val errors = scala.compiletime.testing.typeCheckErrors(
       "object Bad extends boilerplate.OpaqueType[boilerplate.WirePort, Int], boilerplate.OpaqueType.Codec[boilerplate.WirePort, String]"
     )
-    assert(errors.nonEmpty, "a Codec mixin naming the wrong representation was accepted")
+    assert(
+      errors.exists(_.message.contains("does not conform to self type boilerplate.OpaqueType[boilerplate.WirePort, String]")),
+      errors.map(_.message).mkString("\n")
+    )
 
 end OpaqueTypeSuite

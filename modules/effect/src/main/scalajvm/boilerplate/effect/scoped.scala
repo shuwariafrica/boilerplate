@@ -29,6 +29,8 @@ import boilerplate.Secret
 import boilerplate.Slice
 import boilerplate.Write
 
+// Not in the shared sources: Native's NativeBuffer.scoped and StopFlag.scoped are other top-level `scoped`s
+// in this package, and the compiler admits same-named top-level definitions only from one file (E161).
 extension (secret: Secret.type)
   /** A resource filling a secret of `size` bytes through `init` and destroying it on release - on
     * success, typed error, and cancellation alike.

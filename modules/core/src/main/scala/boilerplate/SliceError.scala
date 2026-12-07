@@ -22,9 +22,9 @@ package boilerplate
 
 import scala.language.experimental.captureChecking
 
-/** The typed error for a range that does not fit a view: wire input whose bounds an attacker may set, read
-  * through [[sliceOrError]], and an encoding into a view too short for it. Trusted-bounds operations
-  * (`take`/`drop`/`slice`, `apply`/`readBE`/`readLE`) raise instead.
+/** The typed error for a range that does not fit a view: wire input whose bounds an attacker may
+  * set, read through [[sliceOrError]], and an encoding into a view too short for it. Trusted-bounds
+  * operations (`take`/`drop`/`slice`, `apply`/`readBE`/`readLE`) raise instead.
   */
 sealed abstract class SliceError(message: String) extends TypedError(message, None)
 object SliceError:
@@ -33,8 +33,8 @@ object SliceError:
 
 extension [P <: Read](s: Slice[P]^)
   /** The untrusted-bounds reader for wire input: `Right(view)`, with the same permission, when
-    * `0 <= from <= until <= length`, else `Left(SliceError.OutOfBounds)`. Trusted callers use `slice`,
-    * which raises.
+    * `0 <= from <= until <= length`, else `Left(SliceError.OutOfBounds)`. Trusted callers use
+    * `slice`, which raises.
     */
   def sliceOrError(from: Int, until: Int): Either[SliceError, Slice[P]^{s}] =
     if 0 <= from && from <= until && until <= s.length then Right(s.slice(from, until))

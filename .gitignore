@@ -1,8 +1,11 @@
 .*
+!.editorconfig
 !.github/
 !.sbtopts
+!.scalafix-main.conf
 !.scalafix.conf
 !.scalafmt.conf
+!.shellcheckrc
 
 dist/
 node_modules/

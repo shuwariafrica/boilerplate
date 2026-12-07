@@ -57,7 +57,7 @@ object UUID:
     * bits of octet 8 are overwritten, and the other 122 bits are kept as given.
     */
   def v4(random: Slice[Read]^): UUID =
-    require(random.length == 16, "v4 takes 16 random bytes")
+    Check(random.length == 16, "v4 takes 16 random bytes")
     val u = read(random)
     new UUID((u.hi & 0xffffffffffff0fffL) | 0x0000000000004000L, (u.lo & 0x3fffffffffffffffL) | 0x8000000000000000L)
 
@@ -66,13 +66,13 @@ object UUID:
     * the RFC's 48 unsigned bits, since a wider value would silently lose its high end.
     */
   def v7(unixMillis: Long, random: Slice[Read]^): UUID =
-    require(random.length == 16, "v7 takes 16 random bytes")
-    require(unixMillis >= 0L && unixMillis < (1L << 48), "v7 takes a Unix millisecond timestamp within 48 unsigned bits")
+    Check(random.length == 16, "v7 takes 16 random bytes")
+    Check(unixMillis >= 0L && unixMillis < (1L << 48), "v7 takes a Unix millisecond timestamp within 48 unsigned bits")
     val u = read(random)
     new UUID((unixMillis << 16) | 0x0000000000007000L | (u.hi & 0x0000000000000fffL), (u.lo & 0x3fffffffffffffffL) | 0x8000000000000000L)
 
-  /** Reads the 8-4-4-4-12 hex form in either letter case, and nothing else: no braces, no `urn:uuid:`
-    * prefix, no short or over-long groups, no non-ASCII digit.
+  /** Reads the 8-4-4-4-12 hex form in either letter case, and nothing else: no braces, no
+    * `urn:uuid:` prefix, no short or over-long groups, no non-ASCII digit.
     */
   def parse(text: String): Either[ValueCodec.Invalid, UUID] =
     inline def hex(c: Char): Int =
@@ -141,7 +141,7 @@ object UUID:
       * the allocation-free path into a wire buffer.
       */
     def copyInto(dst: Slice[Write]^): Unit =
-      require(dst.length >= 16, "a UUID needs 16 bytes")
+      Check(dst.length >= 16, "a UUID needs 16 bytes")
       dst.writeBE[Long](0, u.hi)
       dst.writeBE[Long](8, u.lo)
   end extension

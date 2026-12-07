@@ -20,11 +20,6 @@ object BoilerplateBuild extends AutoPlugin:
 
   object autoImport:
 
-    // scalafix withholds by content and scalafmt by path, so a newly capture-checked file can be
-    // withheld from one and not the other, breaking `format`.
-    val checkCaptureCheckedExclusions =
-      taskKey[Unit]("Verify .scalafmt.conf's exclusion list matches the capture-checked sources on disk.")
-
     // An inline method with a by-name parameter in a capture-checked file crashes the compiler of
     // any capture-checked caller (scala/scala3#26783, open on 3.9.0); retire with that fix.
     val checkCaptureCheckedInline =
@@ -32,7 +27,7 @@ object BoilerplateBuild extends AutoPlugin:
 
     /** Settings every published module takes. */
     def boilerplateModule: Seq[Setting[?]] =
-      compilerSettings ++ scalafixSourceSettings ++ fileHeaderSettings ++ publishSettings ++
+      compilerSettings ++ scalafixSettings ++ fileHeaderSettings ++ publishSettings ++
         List(testFrameworks += new TestFramework("munit.Framework"))
   end autoImport
 
@@ -50,7 +45,9 @@ object BoilerplateBuild extends AutoPlugin:
       "testFull",
       "boilerplate-aggregate/Test/testOnly *; boilerplate-aggregateJS/Test/testOnly *; boilerplate-aggregateNative/Test/testOnly *"
     ) ++
-      addCommandAlias("format", "scalafixAll; scalafmtAll; scalafmtSbt; headerCreateAll") ++
+      // scalafmt 3.11.5 reaches its fixed point on some files only at a second pass, which adds an end
+      // marker the first pass's rewrap made due; one pass suffices once scalafmt is idempotent there.
+      addCommandAlias("format", "scalafixAll; scalafmtAll; scalafmtAll; scalafmtSbt; headerCreateAll") ++
       List(commands ++= Checks.commands)
 
   private def compilerOptions = List(
@@ -79,11 +76,11 @@ object BoilerplateBuild extends AutoPlugin:
     Test / doc / scalacOptions := Nil
   )
 
-  // Scalafix parses with scalameta, which cannot read `Slice^` and fails the whole pass on any file
-  // carrying it. The compiler still checks the withheld files under the full flag set.
-  private def scalafixSourceSettings = List(
-    Compile / scalafix / unmanagedSources := (Compile / unmanagedSources).value.filterNot(captureChecked),
-    Test / scalafix / unmanagedSources := (Test / unmanagedSources).value.filterNot(captureChecked)
+  // Main sources take a config of their own, which refuses Predef's by-name checks. Test extends Compile,
+  // so it names the shared config, or it would take Compile's and refuse munit's `assert`.
+  private def scalafixSettings = List(
+    Compile / scalafixConfig := Some((LocalRootProject / baseDirectory).value / ".scalafix-main.conf"),
+    Test / scalafixConfig := Some((LocalRootProject / baseDirectory).value / ".scalafix.conf")
   )
 
   private def fileHeaderSettings = List(
@@ -112,10 +109,7 @@ object BoilerplateBuild extends AutoPlugin:
     publishMavenStyle := true
   )
 
-  /** True for a source carrying the capture-checking language import - the predicate the
-    * per-project scalafix withholding and the capture-checked source checks share.
-    */
-  def captureChecked(source: File): Boolean =
+  private def captureChecked(source: File): Boolean =
     source.getName.endsWith(".scala") &&
       IO.readLines(source).exists(line => line.trim.matches("""import (scala\.)?language\.experimental\.captureChecking"""))
 
@@ -149,25 +143,9 @@ object BoilerplateBuild extends AutoPlugin:
       .filter(signature => """:\s*(=>|->)""".r.findFirstIn(signature).isDefined)
       .toList
 
-  // Uncached deliberately: these tasks discover their inputs rather than declare them, so a cached
-  // success would outlive the divergence they exist to catch.
+  // Uncached deliberately: the task discovers its inputs rather than declares them, so a cached
+  // success would outlive the source it exists to catch.
   private def fixtureSettings: Seq[Def.Setting[?]] = List(
-    LocalRootProject / checkCaptureCheckedExclusions := Def.uncached {
-      val root = (LocalRootProject / baseDirectory).value
-      val declared = IO
-        .readLines(root / ".scalafmt.conf")
-        .dropWhile(line => !line.startsWith("project.excludeFilters"))
-        .takeWhile(line => !line.startsWith("]"))
-        .flatMap(line => """"([^"]+)"""".r.findFirstMatchIn(line).map(_.group(1)))
-        .toSet
-      val present = captureCheckedSources(root).map(relative(root, _)).toSet
-      if declared != present then
-        sys.error(
-          s"""|.scalafmt.conf's capture-checking exclusions are out of step with the sources:
-              |  declared but not capture-checked: ${(declared -- present).toList.sorted.mkString(", ")}
-              |  capture-checked but not declared: ${(present -- declared).toList.sorted.mkString(", ")}""".stripMargin
-        )
-    },
     LocalRootProject / checkCaptureCheckedInline := Def.uncached {
       val root = (LocalRootProject / baseDirectory).value
       val found = captureCheckedSources(root).flatMap { file =>

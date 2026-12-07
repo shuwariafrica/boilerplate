@@ -62,8 +62,9 @@ object Callbacks:
     /** The `void*` to hand C as the callback's user data. */
     def toPtr: CVoidPtr = fromRawPtr[Byte](Intrinsics.castLongToRawPtr(t))
 
+  // Every slot a 24-bit index names in Shared's chunks: 64 of 64 slots, then 4,095 of 4,092.
   /** The most objects one registry holds at once. */
-  val Capacity: Int = 1 << IndexBits
+  val Capacity: Int = 4096 + 4095 * 4092
 
   private inline val IndexBits = 24
   private inline val IndexMask = (1L << IndexBits) - 1
@@ -135,7 +136,7 @@ object Callbacks:
 
     private def grow(): Unit =
       val n = values.length
-      require(n < Capacity, "callback registry full")
+      Check(n < Capacity, "callback registry full")
       val m = math.min(Capacity, n * 2)
       values = java.util.Arrays.copyOf(values, m)
       generations = java.util.Arrays.copyOf(generations, m)
@@ -164,28 +165,43 @@ object Callbacks:
     * `release` does not wait for a look-up already running on another thread: free the state behind
     * a callback only once C can no longer be inside it - after the call that runs the callback
     * returns, or in the destructor C calls when it lets go of the user data.
+    *
+    * It grows as entries are stored and never shrinks: about 16 bytes a slot (17.5 below 4,096
+    * slots) for the most entries it has held at once, rounded up to 64 slots and past 4,096 to the
+    * next 4,092, besides each live entry's 32 bytes (48 under Boehm).
     */
   // As Confined, mutated in place; chunks are appended and never copied, so a look-up holding the older
   // directory sees the same slots a release clears.
-  // scalafix:off DisableSyntax.var, DisableSyntax.while
+  // scalafix:off DisableSyntax.var
   final class Shared[A <: AnyRef] private ():
     // Shared across threads: every write is under `lock`; a look-up reads the volatile directory and atomic slots.
-    @sharable @volatile private var chunks: Array[AtomicReferenceArray[Shared.Entry | Null]] =
-      Array(new AtomicReferenceArray[Shared.Entry | Null](Shared.ChunkSize))
+    @sharable @volatile private var chunks: Array[Shared.Chunk] = Array(new Shared.Chunk(Shared.sizeOf(0)))
     private val start = seed()
-    @sharable private var generations: Array[Long] = Array.fill(Shared.ChunkSize)(start)
-    @sharable private var free: Array[Int] = Array.tabulate(Shared.ChunkSize)(i => Shared.ChunkSize - 1 - i)
-    @sharable private var freeCount: Int = Shared.ChunkSize
+    // The first index never issued; `next` would shadow Callbacks.next.
+    @sharable private var top: Int = 0
+    // The first free slot's index, or -1 for none.
+    @sharable private var freeHead: Int = -1
     private val lock = new Object
 
     /** Registers `a` and returns the token that names it until [[release]]. */
     def store(a: A): Token = lock.synchronized {
-      if freeCount == 0 then grow()
-      freeCount -= 1
-      val i = free(freeCount)
-      val g = next(generations(i))
-      generations(i) = g
-      chunks(i >>> Shared.ChunkBits).set(i & Shared.ChunkMask, new Shared.Entry(g, a))
+      val i =
+        if freeHead >= 0 then
+          val f = freeHead
+          val link = (chunks(Shared.chunkOf(f)).words(Shared.offsetOf(f)) & IndexMask).toInt
+          freeHead = if link == f then -1 else link
+          f
+        else
+          Check(top < (1 << IndexBits), "callback registry full")
+          if top == Shared.indexEnd(chunks.length) then chunks = chunks :+ new Shared.Chunk(Shared.sizeOf(chunks.length))
+          val f = top
+          top = Shared.after(f)
+          f
+      val c = chunks(Shared.chunkOf(i))
+      val o = Shared.offsetOf(i)
+      val last = c.words(o) >>> IndexBits
+      val g = next(if last == 0L then start else last)
+      c.set(o, new Shared.Entry(g, a))
       token(i, g)
     }
 
@@ -198,55 +214,67 @@ object Callbacks:
     /** Releases the object `t` names; false when it names none. */
     def release(t: Token): Boolean = lock.synchronized {
       val i = indexOf(t)
-      val cs = chunks
-      if (i >>> Shared.ChunkBits) < cs.length then
-        val chunk = cs(i >>> Shared.ChunkBits)
-        chunk.get(i & Shared.ChunkMask).fold(false) { e =>
-          if e.generation != generationOf(t) then false
-          else
-            chunk.set(i & Shared.ChunkMask, null) // scalafix:ok DisableSyntax.null
-            generations(i) = next(generations(i))
-            free(freeCount) = i
-            freeCount += 1
-            true
-        }
+      if i < top then
+        val c = directory(Shared.chunkOf(i))
+        val o = Shared.offsetOf(i)
+        if o < c.length() then
+          c.get(o).fold(false) { e =>
+            if e.generation != generationOf(t) then false
+            else
+              c.set(o, null) // scalafix:ok DisableSyntax.null
+              // The slot's generation, and a link to the old head or, ending the list, to itself.
+              c.words(o) = (e.generation << IndexBits) | (if freeHead < 0 then i else freeHead).toLong
+              freeHead = i
+              true
+          }
+        else false
       else false
       end if
     }
 
-    @publicInBinary private[Callbacks] def lookup(t: Token): AnyRef | Null =
-      val i = indexOf(t)
-      val cs = chunks
-      if (i >>> Shared.ChunkBits) < cs.length then
-        cs(i >>> Shared.ChunkBits)
-          .get(i & Shared.ChunkMask)
-          .fold[AnyRef | Null](null)(e => if e.generation == generationOf(t) then e.value else null) // scalafix:ok DisableSyntax.null
-      else null // scalafix:ok DisableSyntax.null
+    private[boilerplate] def directory: Array[Shared.Chunk] = chunks
 
-    private def grow(): Unit =
-      val n = generations.length
-      require(n < Capacity, "callback registry full")
-      chunks = chunks :+ new AtomicReferenceArray[Shared.Entry | Null](Shared.ChunkSize)
-      generations = java.util.Arrays.copyOf(generations, n + Shared.ChunkSize)
-      java.util.Arrays.fill(generations, n, n + Shared.ChunkSize, start)
-      free = java.util.Arrays.copyOf(free, n + Shared.ChunkSize)
-      var k = n + Shared.ChunkSize - 1
-      while k >= n do
-        free(freeCount) = k
-        freeCount += 1
-        k -= 1
-    end grow
+    @publicInBinary private[Callbacks] def lookup(t: Token): AnyRef | Null = Shared.find(directory, t)
   end Shared
-  // scalafix:on DisableSyntax.var, DisableSyntax.while
+  // scalafix:on DisableSyntax.var
 
   /** Provides the constructor for [[Callbacks.Shared Shared]]. */
   object Shared:
-    private val ChunkBits = 6
-    private val ChunkSize = 1 << ChunkBits
-    private val ChunkMask = ChunkSize - 1
+    private inline val Small = 64
+    private inline val Large = 4092
+    private inline val SmallSlots = 4096
 
-    final private class Entry(val generation: Long, val value: AnyRef)
+    // Index i below 4,096 names slot i & 63 of 64-slot chunk i >>> 6; from 4,096, slot i & 4095 of 4,092-slot
+    // chunk 63 + (i >>> 12), whose arrays then fill whole collector blocks. A large chunk's last four index
+    // positions name no slot, so the index stays shifts and a mask.
+    private[boilerplate] inline def chunkOf(i: Int): Int = if i < SmallSlots then i >>> 6 else 63 + (i >>> 12)
+    private[boilerplate] inline def offsetOf(i: Int): Int = if i < SmallSlots then i & 63 else i & 4095
+    private[boilerplate] inline def sizeOf(k: Int): Int = if k < 64 then Small else Large
+    // The index issued after i: past a large chunk's last slot, the next chunk's first.
+    private[boilerplate] inline def after(i: Int): Int =
+      if i >= SmallSlots && (i & 4095) == Large - 1 then i + 5 else i + 1
+    // The first index past the slots of `chunks` chunks.
+    private[boilerplate] inline def indexEnd(chunks: Int): Int = if chunks <= 64 then chunks << 6 else (chunks - 63) << 12
 
-    /** An empty registry; it grows by 64 slots at a time. */
+    final private[boilerplate] class Entry(val generation: Long, val value: AnyRef)
+
+    // A chunk's slots and, read and written under the lock only, each slot's word: a released slot's generation
+    // (high 40 bits) and its free-list link (low 24; a link naming its own slot ends the list); 0 for a slot never
+    // used.
+    final private[boilerplate] class Chunk(size: Int) extends AtomicReferenceArray[Entry | Null](size):
+      val words: Array[Long] = new Array[Long](size)
+
+    private[boilerplate] def find(d: Array[Chunk], t: Token): AnyRef | Null =
+      val i = indexOf(t)
+      val k = chunkOf(i)
+      if k < d.length then
+        val c = d(k)
+        val o = offsetOf(i)
+        if o < c.length() then c.get(o).fold[AnyRef | Null](null)(e => if e.generation == generationOf(t) then e.value else null) // scalafix:ok DisableSyntax.null
+        else null // scalafix:ok DisableSyntax.null
+      else null // scalafix:ok DisableSyntax.null
+
+    /** An empty registry of 64 slots. */
     def apply[A <: AnyRef](): Shared[A] = new Shared[A]()
+  end Shared
 end Callbacks

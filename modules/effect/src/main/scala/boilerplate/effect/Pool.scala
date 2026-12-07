@@ -29,6 +29,7 @@ import cats.effect.kernel.Resource
 import cats.effect.std.Semaphore
 import cats.syntax.foldable.*
 
+import boilerplate.Check
 import boilerplate.TypedError
 
 /** A bounded pool of `A`s built by `create`. A lease hands out an idle entry or builds a new one
@@ -140,7 +141,7 @@ object Pool:
       * and observes nothing. A non-positive `capacity` is a programmer error and raises.
       */
     def apply(capacity: Int): Config =
-      require(capacity > 0, "capacity must be positive")
+      Check(capacity > 0, "capacity must be positive")
       Config(capacity, Exhaustion.Fail, None, _ => IO.unit)
 
     extension (c: Config)

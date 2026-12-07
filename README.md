@@ -454,19 +454,23 @@ object sqlite:
 `Callbacks.Token` that C carries as its `void*` user data. A token names a slot and that slot's
 generation, so a token C keeps after its release finds nothing, never the slot's next occupant. A
 callback reads its object through `fold`, whose absent case is the value it returns to C - an
-exception must not unwind through C frames.
+exception must not unwind through C frames. A function made into a C function pointer closes over
+no local state, so the registry and the callbacks live in an object.
 
 ```scala
-val collations = Callbacks.Shared[Collation]()
+object Collations:
+  val registry = Callbacks.Shared[Collation]()
 
-val compare: CFuncPtr5[CVoidPtr, CInt, CVoidPtr, CInt, CVoidPtr, CInt] =
-  CFuncPtr5.fromScalaFunction { (data, n1, p1, n2, p2) =>
-    collations.fold(Callbacks.Token.of(data))(0)(c => c.compare(Slice.of(p1, n1), Slice.of(p2, n2)))
-  }
-val destroy: CFuncPtr1[CVoidPtr, Unit] =
-  CFuncPtr1.fromScalaFunction(data => { val _ = collations.release(Callbacks.Token.of(data)) })
+  val compare: CFuncPtr5[CVoidPtr, CInt, CVoidPtr, CInt, CVoidPtr, CInt] =
+    CFuncPtr5.fromScalaFunction { (data, n1, p1, n2, p2) =>
+      registry.fold(Callbacks.Token.of(data))(0)(c => c.compare(Slice.of(p1, n1), Slice.of(p2, n2)))
+    }
+  val destroy: CFuncPtr1[CVoidPtr, Unit] =
+    CFuncPtr1.fromScalaFunction(data => { val _ = registry.release(Callbacks.Token.of(data)) })
 
-sqlite3_create_collation_v2(db, name, UTF8, collations.store(Collation()).toPtr, compare, destroy)
+sqlite3_create_collation_v2(
+  db, name, UTF8, Collations.registry.store(Collation()).toPtr, Collations.compare, Collations.destroy
+)
 ```
 
 `Callbacks.Confined` serves one owning thread - an event loop's per-request holders - with no
@@ -483,23 +487,24 @@ extern call - first enters the runtime through one process-wide lock, which a co
 those entries are serialised across threads and each waits out a collection in progress. A callback on
 the calling thread inside a plain extern call takes no lock. The first callback on a new C thread also
 adopts that thread into the runtime, so a library that starts a thread per task pays that per task.
-The entry costs, per callback:
+The entry costs, in nanoseconds per callback, as measured on GitHub-hosted runners in one CI run:
 
-<!-- PENDING: each cell is filled from the CI run's CallbacksSuite timing rows before release. -->
-| Target            | One thread, uncontended | Each of eight threads |
-|-------------------|-------------------------|-----------------------|
-| `linux-x86_64`    | pending                 | pending               |
-| `linux-aarch_64`  | pending                 | pending               |
-| `osx-aarch_64`    | pending                 | pending               |
-| `osx-x86_64`      | pending                 | pending               |
-| `windows-x86_64`  | pending                 | pending               |
-| `windows-aarch_64`| pending                 | pending               |
+| Target             | One thread, uncontended | Each of eight threads |
+|--------------------|------------------------:|----------------------:|
+| `linux-x86_64`     |                     280 |                 1,161 |
+| `linux-aarch_64`   |                     173 |                 1,696 |
+| `osx-aarch_64`     |                      49 |                 1,077 |
+| `osx-x86_64`       |                     142 |                 5,219 |
+| `windows-x86_64`   |                   1,647 |                72,264 |
+| `windows-aarch_64` |                   1,500 |                34,864 |
 
 What a binding controls:
 
-- Where the binding sets the rate, set it so the entry is small against the work between callbacks:
-  SQLite's progress-handler period in thousands of instructions, as in
-  [Cancelling a blocking C call](#cancelling-a-blocking-c-call).
+- A poll that only asks whether to stop - SQLite's progress handler used as a cancel, ggml's abort
+  callback - is `StopFlag`'s bundled poll (below), which enters no Scala at any rate. SQLite's period
+  is then the binding's trade between an indirect call each period and how soon a cancel lands.
+- Where the binding sets the rate of a Scala callback, set it so the entry is small against the work
+  between callbacks.
 - Declare a C call `@blocking` when it may run long: collections proceed during it, and each callback
   inside pays the entry and waits out a collection - a collation once per comparison. Declare it plain
   when it is short: its callbacks pay nothing, and every other thread's collection waits for it to
@@ -516,6 +521,17 @@ scope reaches the buffer's own wiped memory, never another allocation's. `boiler
 `NativeBuffer.scoped(length, alignment)`, an `EffResource` freeing on release. The memory comes from
 the collector's heap, which Scala Native does not return to the operating system.
 
+**Stop flags.** `StopFlag()` is a request to stop that C reads through `StopFlag.poll`, a bundled C
+function of one load that enters no Scala - for ggml's abort callback, polled after every graph node,
+and SQLite's progress handler used as a cancel. Its type follows the callback the library declares,
+`bool (*)(void *)` or `int (*)(void *)`, and the flag's `toPtr` is the user data. The flag is one
+`int` on 128 bytes of its own, held from creation until `free()` even while only C holds its address;
+`free()` sets it, so a library that polls late reads stop. Free it only once the library can no
+longer poll, after `llama_free` or after the handler is removed. `boilerplate-effect` adds
+`StopFlag.scoped`, an `EffResource` freeing on release: acquire it before the context that polls it,
+so the context is released first. Its use is in
+[Cancelling a blocking C call](#cancelling-a-blocking-c-call).
+
 | Member                                   | Description                                                 |
 |------------------------------------------|-------------------------------------------------------------|
 | `Span.of(ptr, n)` / `Span.writable(ptr, n)` / `Span.of(array)` | Read or writable element view       |
@@ -525,6 +541,8 @@ the collector's heap, which Scala Native does not return to the operating system
 | `Callbacks.Token.of(data)` / `token.toPtr` | From and to C's `void*`                                    |
 | `NativeBuffer.allocate(n, alignment)`    | Zeroed aligned memory, held until `free()`                   |
 | `use(f)` / `span[A, B](f)` / `free()`    | Byte view, element view, wipe and release                    |
+| `StopFlag()` / `StopFlag.poll` / `flag.toPtr` | A clear flag, the C poll and its user data              |
+| `set()` / `clear()` / `isSet` / `free()` | Request a stop, withdraw it, read it, set and release        |
 
 ---
 
@@ -749,23 +767,34 @@ Encoders take any `Slice` or an `Array[Byte]`; decoders allocate a fresh `Array[
 owns - and may wipe.
 
 `UTF8` reads and writes UTF-8 over a view with no intermediate array: `decode` is strict (`Malformed`
-naming where the bytes stop being well-formed), `decodeLenient` replaces each ill-formed subpart with
-U+FFFD, and `scan` reports where well-formed bytes end - `WellFormed`, `Truncated(valid)` for a tail
-more bytes may complete, `IllFormed(valid)` - which is what a streaming reader needs to carry a split
-character into its next read. `encode(text, into)` writes into a writable view and returns the byte
+naming where the bytes stop being well-formed), `decodeLenient` replaces each maximal ill-formed
+subpart with one U+FFFD (the Unicode Standard, section 3.9, Table 3-8), the same on every platform, and
+`scan` reports where well-formed bytes end - `WellFormed`, `Truncated(valid)` for a tail more bytes may
+complete, `IllFormed(valid)`. `encode(text, into)` writes into a writable view and returns the byte
 count, or `SliceError.OutOfBounds` carrying the length it needs.
 
+Text whose bytes arrive in pieces - a model's token pieces split a character across tokens - decodes
+through `decodeLenient(pending, read)`, which returns the text up to a final sequence a later read may
+complete and holds that sequence as the new pending; `decodeLenient(pending)` is what the held bytes
+stand for when no read follows. A `UTF8.Pending` is an `Int` with no reference to the read, so a
+binding may reuse the read's buffer:
+
 ```scala
-UTF8.scan(view) match
-  case UTF8.Scan.Truncated(valid) => emit(UTF8.decodeLenient(view.take(valid))); carry(view.drop(valid))
-  case _                          => emit(UTF8.decodeLenient(view))
+var pending = UTF8.Pending.empty
+for read <- reads do
+  val step = UTF8.decodeLenient(pending, read)
+  out ++= step.text
+  pending = step.pending
+out ++= UTF8.decodeLenient(pending)
 ```
 
 `Percent` covers RFC 3986 percent-encoding over UTF-8 with the keep-set as a predicate
 (`keepUnreserved` is the universal baseline; each URI component brings its own), and both decode
 disciplines the wire genuinely needs: `decode` is strict (`Malformed` on a truncated or non-hex
-escape, or on escaped bytes that are not well-formed UTF-8 - URI components), `decodeLenient` is
-total (invalid escapes pass through literally and ill-formed UTF-8 becomes U+FFFD - form parsing).
+escape, on escaped bytes that are not well-formed UTF-8, or on an unpaired surrogate - URI
+components), `decodeLenient` is total (invalid escapes pass through literally, and ill-formed UTF-8
+and an unpaired surrogate become U+FFFD - form parsing). `encode` writes an unpaired surrogate as
+U+FFFD, as the URL Standard does.
 
 `ASCII` carries the locale-free operations wire parsers need: `lower`/`upper` (the Turkish
 dotless-i can never reach a protocol token), the RFC 9110 `isTokenChar`/`isToken` classes, the
@@ -1350,21 +1379,23 @@ is not tracked: it must not outlive the returned effect, or it reads memory the 
 
 A blocking C call cannot be interrupted, so cancelling the fiber running it waits for the call to
 finish. `cancelable(fin)` runs `fin` on cancel and then waits for the step, so `fin` is what makes the
-call return. It must leave state the call reads whenever it starts, since a cancel can land before the
-call begins: for SQLite, a flag the statement's progress handler polls through a `Callbacks.Shared`
-token, installed inside the blocking step before `sqlite3_step` and fresh for each operation, rather
-than `sqlite3_interrupt` alone, which a statement's first step clears; for llama, the flag its abort
-callback reads.
+call return: it sets a [`StopFlag`](#native-interop-scala-native-only) the library polls, installed once
+with the connection or context - llama's abort callback, SQLite's progress handler. The flag is cleared
+once the step has ended, however it ended, so whatever runs next on the handle - a pool's reset
+statement included - starts clear. A clear inside the step would lose a set that landed before the
+call began, as `sqlite3_interrupt` alone is lost when the cancel lands before a statement's first step.
 
 ```scala
-def step(db: Db, stmt: Stmt): Eff[SqliteError, Boolean] =
-  Eff.suspend(new AtomicBoolean(false)).flatMap { stop =>
-    Eff.blocking {
-      db.interruptWhen(stop) // this operation's flag, polled by a progress handler every few thousand instructions
-      status(sqlite3_step(stmt))
-    }.cancelable(Eff.suspend(stop.set(true)))
-  }
+llama_set_abort_callback(ctx, StopFlag.poll, flag.toPtr) // once, with the context
+
+def decode(ctx: Context, batch: Batch, flag: StopFlag): IO[CInt] =
+  IO.blocking(llama_decode(ctx, batch))
+    .cancelable(IO(flag.set()))
+    .guarantee(IO(flag.clear()))
 ```
+
+For SQLite the handler is `sqlite3_progress_handler(db, period, StopFlag.poll, flag.toPtr)`, and each
+`sqlite3_step` runs in the same recipe.
 
 ### Fibre join extensions
 

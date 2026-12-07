@@ -20,6 +20,7 @@
  */
 package boilerplate.stream
 
+import scala.compiletime.testing.typeCheckErrors
 import scala.compiletime.testing.typeChecks
 
 import cats.effect.IO
@@ -88,9 +89,9 @@ class EffStreamSuite extends CatsEffectSuite:
     assert(typeChecks("val w: boilerplate.stream.EffStream[boilerplate.stream.NetErr, Int] = fs2.Stream.eval(cats.effect.IO.pure(1))"))
     // A pipe does not: its effect is invariant, so the cast-free widen is the door.
     assert(
-      !typeChecks(
+      typeCheckErrors(
         "val w: boilerplate.stream.EffPipe[boilerplate.stream.NetErr | boilerplate.stream.ParseErr, Int, String] = boilerplate.stream.Fixture.parse"
-      )
+      ).exists(_.message.contains("boilerplate.stream.NetErr | boilerplate.stream.ParseErr, Int, String]"))
     )
     piped.compile.toList.either.map(r => assertEquals(r, Left(NetErr("reset"))))
 

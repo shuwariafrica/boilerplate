@@ -35,19 +35,20 @@ import boilerplate.nullable.*
 
 /** Aligned memory for C, zeroed at the start of its lifetime and wiped at the end: the memory a
   * `llama_batch`, a libuv request or a `SQLITE_STATIC` bind holds by address. Allocate with
-  * [[NativeBuffer$.allocate allocate]], work through its views with `use` and `span`, and end it with
-  * `free`.
+  * [[NativeBuffer$.allocate allocate]], work through its views with `use` and `span`, and end it
+  * with `free`.
   *
-  * The bytes live in a collector-managed array, held from `allocate` until `free` so an address only C
-  * keeps stays the buffer's. A view that outlives its scope keeps the array alive, so it reaches the
-  * buffer's own memory, wiped after `free`, and never memory handed to another allocation.
+  * The bytes live in a collector-managed array, held from `allocate` until `free` so an address
+  * only C keeps stays the buffer's. A view that outlives its scope keeps the array alive, so it
+  * reaches the buffer's own memory, wiped after `free`, and never memory handed to another
+  * allocation.
   *
-  * The memory counts against the collector's heap and returns to it once `free` has run and no view is
-  * reachable; Scala Native does not return heap memory to the operating system, so a process keeps the
-  * high-water mark of its buffers.
+  * The memory counts against the collector's heap and returns to it once `free` has run and no view
+  * is reachable; Scala Native does not return heap memory to the operating system, so a process
+  * keeps the high-water mark of its buffers.
   *
-  * `use`, `span` and `free` may run on any thread, `free` raising while a view is in use on any of them;
-  * ordering writes to the bytes between threads is the caller's.
+  * `use`, `span` and `free` may run on any thread, `free` raising while a view is in use on any of
+  * them; ordering writes to the bytes between threads is the caller's.
   */
 final class NativeBuffer private (
   // Shared across threads: volatile, and cleared once by `free`.
@@ -66,13 +67,13 @@ object NativeBuffer:
   // allocate until free. A concurrent set, so `@sharable` tells -Ycheck-reentrant the sharing is meant.
   @sharable private val live = java.util.concurrent.ConcurrentHashMap.newKeySet[AnyRef]()
 
-  /** `length` zeroed bytes aligned to `alignment`, a power of two of at least 8. Requires `length > 0`
-    * and `length <= Int.MaxValue - (alignment - 1)`, the slack the alignment takes.
+  /** `length` zeroed bytes aligned to `alignment`, a power of two of at least 8. Requires
+    * `length > 0` and `length <= Int.MaxValue - (alignment - 1)`, the slack the alignment takes.
     */
   def allocate(length: Int, alignment: Int): NativeBuffer =
-    require(length > 0, "buffer length must be positive")
-    require(alignment >= 8 && (alignment & (alignment - 1)) == 0, "alignment must be a power of two of at least 8")
-    require(length <= Int.MaxValue - (alignment - 1), "buffer too large for its alignment")
+    Check(length > 0, "buffer length must be positive")
+    Check(alignment >= 8 && (alignment & (alignment - 1)) == 0, "alignment must be a power of two of at least 8")
+    Check(length <= Int.MaxValue - (alignment - 1), "buffer too large for its alignment")
     val backing = new Array[Byte](length + alignment - 1)
     val base = backing.atUnsafe(0).toLong
     val offset = (((base + alignment - 1) & ~(alignment.toLong - 1)) - base).toInt
@@ -86,16 +87,16 @@ object NativeBuffer:
       try f(Slice.of(a, b.offset, b.length))
       finally exit(b)
 
-    /** Runs `f` on a writable view of the buffer's `length / sizeOf[A]` elements of `A`. Raises once the
-      * buffer is freed.
+    /** Runs `f` on a writable view of the buffer's `length / sizeOf[A]` elements of `A`. Raises
+      * once the buffer is freed.
       */
     def span[A, B](f: Span[A, Write]^ => B)(using Tag[A]): B =
       val a = enter(b)
-      try f(Span.anchored[A](a, a.atUnsafe(b.offset).asInstanceOf[Ptr[A]], b.length / sizeOf[A].toInt)) // scalafix:ok DisableSyntax.asInstanceOf
+      try f(Span.writable[A](a.atUnsafe(b.offset).asInstanceOf[Ptr[A]], b.length / sizeOf[A].toInt)) // scalafix:ok DisableSyntax.asInstanceOf
       finally exit(b)
 
-    /** Wipes the bytes and lets the memory go. Idempotent; raises while a view is in use, since freeing
-      * memory mid-use is a programmer error.
+    /** Wipes the bytes and lets the memory go. Idempotent; raises while a view is in use, since
+      * freeing memory mid-use is a programmer error.
       */
     def free(): Unit = release(b)
   end extension

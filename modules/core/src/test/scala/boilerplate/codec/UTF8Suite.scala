@@ -24,12 +24,13 @@ import java.nio.charset.StandardCharsets
 
 import scala.concurrent.duration.*
 
+import boilerplate.Read
 import boilerplate.Slice
 import boilerplate.SliceError
 
 class UTF8Suite extends munit.FunSuite:
-  // The 17-million-input walk takes about 19 s on Scala.js's optimised link on a 32-core host; munit's
-  // 30 s default would fail it on a slower CI runner.
+  // The 17-million-input walk takes about 19 s on Scala.js's optimised link on a 32-core host, and the
+  // streamed spaces are of the same order; munit's 30 s default would fail them on a slower CI runner.
   override val munitTimeout: Duration = 5.minutes
 
   private val text = "héllo, wörld 😀 ∑ ẞ ﷺ 𐍈"
@@ -41,6 +42,49 @@ class UTF8Suite extends munit.FunSuite:
   // gives back the input exactly when the input is well-formed.
   private def wellFormedByReference(b: Array[Byte]): Boolean =
     new String(b, StandardCharsets.UTF_8).getBytes(StandardCharsets.UTF_8).sameElements(b)
+
+  private def view(b: Array[Int]): Slice[Read] = Slice.of(b.map(_.toByte))
+  private def hex(b: Array[Int]): String = b.map(x => f"$x%02X").mkString(" ")
+
+  // The README's streaming program over `reads`.
+  private def stream(reads: Seq[Slice[Read]]): String =
+    val (out, pending) = reads.foldLeft((StringBuilder(), UTF8.Pending.empty)) { case ((out, pending), read) =>
+      val step = UTF8.decodeLenient(pending, read)
+      (out ++= step.text, step.pending)
+    }
+    (out ++= UTF8.decodeLenient(pending)).toString
+
+  // Each split of `b` into three reads that differs from its whole-input decoding, as "i/j".
+  private def splitsDiffering(b: Array[Int]): Seq[String] =
+    val a = b.map(_.toByte)
+    val whole = Table38.decodeLenient(b)
+    for
+      i <- 0 to a.length
+      j <- i to a.length
+      if stream(Seq(Slice.of(a, 0, i), Slice.of(a, i, j - i), Slice.of(a, j, a.length - j))) != whole
+    yield s"${hex(b)} at $i/$j"
+
+  // Every byte at an edge of Table 3-8 or of a lead's width: ASCII's ends, the ends of each continuation
+  // range, the bytes that never occur, and the leads at each range's ends or with second-byte ranges of
+  // their own.
+  private val edges =
+    Array(0x00, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xe1, 0xed, 0xee, 0xef, 0xf0, 0xf1, 0xf4, 0xf5, 0xff)
+  // Fourteen bytes whose strings mix ASCII, sequences of each width, a lead of each second-byte range and
+  // bytes that begin nothing.
+  private val significant = Array(0x61, 0xff, 0xc2, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x80, 0xed, 0xa0, 0xe0, 0xf4, 0x90)
+
+  private def every(alphabet: Array[Int], longest: Int)(differs: Array[Int] => Option[String]): (Int, Seq[String]) =
+    val found = Seq.newBuilder[String]
+    var count = 0 // scalafix:ok DisableSyntax.var
+    Table38.space(alphabet, longest) { b =>
+      count += 1
+      differs(b).foreach(found += _)
+    }
+    (count, found.result())
+
+  private def everyShort(differs: Array[Int] => Option[String]): (Int, Seq[String]) =
+    val inputs = (0 until 256).map(Array(_)) ++ (for x <- 0 until 256; y <- 0 until 256 yield Array(x, y))
+    (inputs.size, inputs.flatMap(differs))
 
   private val scans: List[(Array[Byte], UTF8.Scan)] = List(
     bytes(0x41) -> UTF8.Scan.WellFormed,
@@ -93,23 +137,73 @@ class UTF8Suite extends munit.FunSuite:
     assertEquals(walked, 16971008L)
     assertEquals(mismatches, 0)
 
-  test("a stream split at every byte boundary, carried across reads, decodes to the text"):
-    val carry = new Array[Byte](64)
+  test("the reference decodes every scalar value's encoding back to it"):
+    assertEquals(Table38.built, (scalars = 1112064, roundTrips = 1112064))
+
+  test("61 FF E2 82 split before AC streams as a, U+FFFD, U+20AC"):
+    val a = Array(0x61, 0xff, 0xe2, 0x82, 0xac).map(_.toByte)
+    assertEquals(stream(Seq(Slice.of(a, 0, 4), Slice.of(a, 4, 1))), "a\uFFFD\u20AC")
+
+  test("ED AC is two U+FFFD"):
+    assertEquals(UTF8.decodeLenient(view(Array(0xed, 0xac))), "\uFFFD\uFFFD")
+
+  test("F0 82 is two U+FFFD"):
+    assertEquals(UTF8.decodeLenient(view(Array(0xf0, 0x82))), "\uFFFD\uFFFD")
+
+  test("E0 A0, a prefix of E0 A0 80, is one U+FFFD"):
+    assertEquals(UTF8.decodeLenient(view(Array(0xe0, 0xa0))), "\uFFFD")
+
+  test("E0 A0 41 is U+FFFD then A"):
+    assertEquals(UTF8.decodeLenient(view(Array(0xe0, 0xa0, 0x41))), "\uFFFDA")
+
+  test("a read ending inside a sequence returns no text and holds it; with no further read it is one U+FFFD"):
+    val step = UTF8.decodeLenient(UTF8.Pending.empty, view(Array(0xf0, 0x9f, 0x98)))
+    assertEquals(step.text, "")
+    assert(step.pending != UTF8.Pending.empty)
+    assertEquals(UTF8.decodeLenient(step.pending), "\uFFFD")
+    assertEquals(UTF8.decodeLenient(UTF8.Pending.empty), "")
+
+  test("a stream split at every byte boundary decodes to the text"):
     for k <- 0 to encoded.length do
-      val (out, filled) = List(encoded.slice(0, k), encoded.slice(k, encoded.length)).foldLeft(("", 0)) { case ((acc, held), piece) =>
-        System.arraycopy(piece, 0, carry, held, piece.length)
-        val view = Slice.of(carry, 0, held + piece.length)
-        val complete = UTF8.scan(view) match
-          case UTF8.Scan.WellFormed       => view.length
-          case UTF8.Scan.Truncated(valid) => valid
-          case UTF8.Scan.IllFormed(valid) => valid
-        val decoded = UTF8.decodeLenient(view.take(complete))
-        System.arraycopy(carry, complete, carry, 0, view.length - complete)
-        (acc + decoded, view.length - complete)
-      }
-      assertEquals(out, text, s"split at $k")
-      assertEquals(filled, 0, s"split at $k")
-    end for
+      assertEquals(stream(Seq(Slice.of(encoded, 0, k), Slice.of(encoded, k, encoded.length - k))), text, s"split at $k")
+
+  test("decodeLenient equals Table 3-8 over every 1- and 2-byte input"):
+    val (count, differing) = everyShort(b => Option.when(UTF8.decodeLenient(view(b)) != Table38.decodeLenient(b))(hex(b)))
+    assertEquals(count, 65792)
+    assertEquals(differing.take(8).toList, Nil, s"${differing.size} differ")
+
+  test("decode refuses exactly the ill-formed inputs of one and two bytes and gives the text of the rest"):
+    val (count, differing) = everyShort { b =>
+      val want = Table38.decodeLenient(b)
+      val holds = UTF8.decode(view(b)) match
+        case Right(got) => Table38.formed(b, want) && got == want
+        case Left(_)    => !Table38.formed(b, want)
+      Option.when(!holds)(hex(b))
+    }
+    assertEquals(count, 65792)
+    assertEquals(differing.take(8).toList, Nil, s"${differing.size} differ")
+
+  test("decodeLenient equals Table 3-8 over every 1- to 4-byte input of the edge bytes"):
+    val (count, differing) = every(edges, 4)(b => Option.when(UTF8.decodeLenient(view(b)) != Table38.decodeLenient(b))(hex(b)))
+    assertEquals(count, 245410)
+    assertEquals(differing.take(8).toList, Nil, s"${differing.size} differ")
+
+  test("the edge bytes to four stream as whole-input decoding over every three-read split"):
+    val (count, differing) = every(edges, 4)(b => splitsDiffering(b).headOption)
+    assertEquals(count, 245410)
+    assertEquals(differing.take(8).toList, Nil, s"${differing.size} differ")
+
+  test("the fourteen-byte space to four bytes streams as whole-input decoding over every three-read split"):
+    val (count, differing) = every(significant, 4)(b => splitsDiffering(b).headOption)
+    assertEquals(count, 41370)
+    assertEquals(differing.take(8).toList, Nil, s"${differing.size} differ")
+
+  // What decode and decodeLenient rest on: text without U+FFFD came from well-formed bytes.
+  test("the platform's decoder writes U+FFFD for every ill-formed input of the edge bytes to four"):
+    val (_, silent) = every(edges, 4) { b =>
+      Option.when(!Table38.formed(b, Table38.decodeLenient(b)) && Slice.decodeString(view(b)).indexOf(0xfffd) < 0)(hex(b))
+    }
+    assertEquals(silent.take(8).toList, Nil, s"${silent.size} ill-formed inputs decode without U+FFFD")
 
   test("encode writes the UTF-8 bytes and returns their count; decode reads them back"):
     val into = Slice.of(new Array[Byte](64))
@@ -119,6 +213,11 @@ class UTF8Suite extends munit.FunSuite:
 
   test("encode into a short view reports the length it needs"):
     assertEquals(UTF8.encode(text, Slice.of(new Array[Byte](5))), Left(SliceError.OutOfBounds(0, encoded.length, 5)))
+
+  test("encode leaves written the bytes before an unpaired surrogate"):
+    val into = Slice.of(Array.fill[Byte](4)(-1))
+    assert(UTF8.encode("ab\uDC00c", into).isLeft)
+    assertEquals(into.toArray.toList, List[Byte]('a', 'b', -1, -1))
 
   test("encode refuses an unpaired surrogate, high or low"):
     val into = Slice.of(new Array[Byte](8))

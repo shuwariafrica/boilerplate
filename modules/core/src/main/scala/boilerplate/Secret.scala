@@ -33,12 +33,12 @@ import scala.language.experimental.captureChecking
   * secret cannot seed a hash oracle, and equality is constant-time over the contents. A destroyed
   * secret is equal only to itself: erased bytes are an implementation artifact, not a value.
   * Equality participates in the read guard on BOTH carriers - the destroyed-state check is atomic
-  * with the byte comparison, and a concurrent [[Secret$.destroy destroy]] raises "secret is in
-  * use" exactly as it does against a scoped read.
+  * with the byte comparison, and a concurrent [[Secret$.destroy destroy]] raises "secret is in use"
+  * exactly as it does against a scoped read.
   *
-  * The class is a bare carrier; every operation lives as an extension in [[Secret$ Secret]]. Construct
-  * with [[Secret$.fill fill]], [[Secret$.of of]] or [[Secret$.adopt adopt]], read with `use`, erase with
-  * `destroy`.
+  * The class is a bare carrier; every operation lives as an extension in [[Secret$ Secret]].
+  * Construct with [[Secret$.fill fill]], [[Secret$.of of]] or [[Secret$.adopt adopt]], read with
+  * `use`, erase with `destroy`.
   */
 final class Secret private (private val bytes: Array[Byte]) derives CanEqual:
   // One atomic cell carries the whole lifecycle: 0 idle, n > 0 that many concurrent reads in
@@ -80,7 +80,7 @@ object Secret:
     * `init` throws, the buffer is erased before the throwable propagates.
     */
   def fill(size: Int)(init: Slice[Write]^ => Unit): Secret =
-    require(size >= 0, "secret size")
+    Check(size >= 0, "secret size")
     val buffer = new Array[Byte](size)
     try init(Slice.of(buffer))
     catch
@@ -94,24 +94,27 @@ object Secret:
     * and erasing it once the copy exists is the caller's to do.
     */
   def of(source: Slice[Read]^): Secret =
-    fill(source.length)(destination => { val _ = source.copyInto(destination) })
+    fill(source.length) { destination =>
+      val _ = source.copyInto(destination)
+    }
 
-  /** Copies `source` into a new carrier and wipes `source`, so the carrier holds the only copy - for key
-    * bytes a backend hands over in its own buffer. `source` is wiped whether or not the copy succeeds.
+  /** Copies `source` into a new carrier and wipes `source`, so the carrier holds the only copy -
+    * for key bytes a backend hands over in its own buffer. `source` is wiped whether or not the
+    * copy succeeds.
     */
   def adopt(source: Slice[Write]^): Secret =
     try of(source)
     finally source.wipe()
 
   extension (s: Secret)
-    /** Runs `f` on a read view of the bytes, valid for that call alone - the only read path. The view
-      * cannot be written through its operations.
+    /** Runs `f` on a read view of the bytes, valid for that call alone - the only read path. The
+      * view cannot be written through its operations.
       *
       * The `Slice[Read]^` continuation makes that enforced rather than documented: under
       * `import language.experimental.captureChecking` at the call site, letting the view escape `f`
       * is a compile error, and so is letting a view re-sliced from it escape. Reading a destroyed
-      * secret raises `IllegalStateException` rather than silently returning zeroes, and a concurrent
-      * [[destroy]] cannot erase the bytes mid-read.
+      * secret raises `IllegalStateException` rather than silently returning zeroes, and a
+      * concurrent [[destroy]] cannot erase the bytes mid-read.
       */
     def use[A](f: Slice[Read]^ => A): A =
       enter(s)

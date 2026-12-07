@@ -31,6 +31,5 @@ class SecretBorrowSuite extends munit.FunSuite:
     assertEquals(secret.use(view => view(0)), 7.toByte)
 
   test("a re-sliced view is readable inside the scope and its copy outlives it"):
-    val secret = Secret.fill(4)(view => { view(1) = 8; view(2) = 9 })
+    val secret = Secret.fill(4) { view => view(1) = 8; view(2) = 9 }
     assertEquals(secret.use(view => view.drop(1).take(2).toArray).toList, List[Byte](8, 9))
-end SecretBorrowSuite

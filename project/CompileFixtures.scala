@@ -4,8 +4,10 @@ import sbt.Keys.*
 import xsbti.FileConverter
 
 /** Compile facts no suite row can hold, each row compiled alone through the compiler's own reporter
-  * and its diagnostics asserted: the capture-checking escapes, and the comparisons
-  * `TypedError.related` refuses, compiled in a package outside `boilerplate` against its jar.
+  * and its diagnostics asserted: the capture-checking escapes, the comparisons `TypedError.related`
+  * refuses, compiled in a package outside `boilerplate` against its jar with and without
+  * `strictEquality`, the warning that refuses a type test for write permission, and a stop flag's
+  * poll for an answer type it has no C poll for.
   */
 object CompileFixtures:
 
@@ -48,9 +50,14 @@ object CompileFixtures:
           assertEscape(label, expected, compile(prefix, index, path, render(body), Nil).map(_.message).mkString("\n"))
         }
 
-      def exact(prefix: String, path: String, rows: List[(String, String, List[(Int, Int, List[String])])]) =
+      def exact(
+        prefix: String,
+        path: String,
+        rows: List[(String, String, List[(Int, Int, List[String])])],
+        options: List[String] = gateOptions
+      ) =
         rows.zipWithIndex.flatMap { case ((label, source, expected), index) =>
-          assertExact(label, expected, compile(prefix, index, path, source, gateOptions))
+          assertExact(label, expected, compile(prefix, index, path, source, options))
         }
 
       // The consumer must meet the library as a consumer does: as a jar, not a class directory.
@@ -62,14 +69,18 @@ object CompileFixtures:
         escapes("native", nativeCp, nativeEscapeSource, nativeEscapes) ++
         escapes("effect", effectCp, effectEscapeSource, effectEscapes) ++
         exact("related", consumerCp, relatedRows) ++
+        exact("lax", consumerCp, laxRows, gateOptions.filterNot(_ == strictEquality)) ++
         exact("opaque", consumerCp, List(deadArm)) ++
-        exact("family", coreTestCp, List(crossUnit))
+        exact("family", coreTestCp, List(crossUnit)) ++
+        exact("permission", consumerCp, List(writeTypeTest)) ++
+        exact("poll", nativeCp, List(pollAnswerType))
       if failures.nonEmpty then sys.error(s"Compile fixture failed:\n${failures.mkString("\n")}")
     }
   )
 
   // The library's own gate flags, which a consumer's build is assumed to share.
-  private val gateOptions = List("-language:strictEquality", "-Yexplicit-nulls", "-Wall", "-Werror")
+  private val strictEquality = "-language:strictEquality"
+  private val gateOptions = List(strictEquality, "-Yexplicit-nulls", "-Wall", "-Werror")
 
   private val refused = "cannot be compared with == or !="
   // The rule each refusal names, as TypedError's rule types word it.
@@ -144,6 +155,31 @@ object CompileFixtures:
       noRoots
     )
   ).map((label, body, rule) => (label, relatedHeader + body + "\n", List((172, relatedLine, List(refused, rule)))))
+
+  // Without strictEquality the refusals hold, but a comparison nested one level inside another type
+  // and a value typed at a base with no root fall back to base-wide equality and compile.
+  private val laxFallback = Set("N9", "N10", "N11", "N16")
+
+  private def laxRows = relatedRows.map { (label, source, expected) =>
+    (s"$label, without strictEquality", source, if laxFallback(label.takeWhile(_ != ' ')) then Nil else expected)
+  }
+
+  // A lent read view must not regain write permission through a type test, which only this warning
+  // refuses: permission is erased, so the test would always succeed at run time.
+  private def writeTypeTest = (
+    "a type test recovering write permission from a read view",
+    "package rows\n\nimport boilerplate.*\n\nobject Recover:\n  def write(v: Slice[Read]): Option[Slice[Write]] = v match\n    case w: Slice[Write] => Some(w)\n",
+    List((92, 7, List("Slice[boilerplate.Write]", "cannot be checked at runtime")),
+         (-1, -1, List("No warnings can be incurred under -Werror"))
+    )
+  )
+
+  // A stop flag's poll for a C answer type no bundled poll returns.
+  private def pollAnswerType = (
+    "a stop flag's poll for a long-returning callback",
+    "package rows\n\nimport scala.scalanative.unsafe.*\n\nimport boilerplate.StopFlag\n\nobject Poll:\n  val wrong: CFuncPtr1[CVoidPtr, CLong] = StopFlag.poll\n",
+    List((172, 8, List("A stop flag's poll answers only as C's bool (CBool) or int (CInt), the types its C polls return")))
+  )
 
   // An arm no channel of the scrutinee can hold.
   private def deadArm = (

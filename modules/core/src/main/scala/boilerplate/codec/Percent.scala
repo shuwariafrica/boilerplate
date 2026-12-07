@@ -20,18 +20,18 @@
  */
 package boilerplate.codec
 
-import java.nio.charset.StandardCharsets
+import scala.annotation.tailrec
 
 import boilerplate.Slice
 
 /** RFC 3986 percent-encoding over UTF-8 text. `encode` takes the keep-set as a predicate - each
-  * wire component brings its own (a URI segment, a query value, a form field keep different
-  * characters), with [[keepUnreserved]] as the universal baseline. Two decodes serve the two
-  * disciplines the wire genuinely needs: [[decode]] is strict (a truncated or non-hex escape, or
-  * escaped bytes that are not well-formed UTF-8, is [[Malformed]] - URI components),
-  * [[decodeLenient]] is total (an invalid escape passes through literally and ill-formed UTF-8
-  * becomes U+FFFD - the form-parsing discipline). Raw non-ASCII input passes through both, which
-  * real-world request targets contain.
+  * wire component keeps different characters (a URI segment, a query value, a form field) - with
+  * [[keepUnreserved]] as the baseline. [[decode]] is the strict discipline of URI components;
+  * [[decodeLenient]] is total, the form-parsing discipline. Raw non-ASCII text in the input of
+  * either decode is read as UTF-8, as real-world request targets carry it.
+  *
+  * An unpaired surrogate is not text that UTF-8 can carry: [[decode]] refuses it, and [[encode]]
+  * and [[decodeLenient]] take it as U+FFFD, as the URL Standard does.
   */
 object Percent:
 
@@ -50,38 +50,39 @@ object Percent:
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
       c == '-' || c == '.' || c == '_' || c == '~'
 
-  /** Encodes `value` as UTF-8, percent-escaping every byte outside `keep`. Non-ASCII bytes are
-    * always escaped; `keep` decides only over the ASCII range.
+  /** Percent-escapes every UTF-8 byte of `value` outside `keep`. `keep` decides only over ASCII;
+    * every other character is escaped, an unpaired surrogate as U+FFFD (`%EF%BF%BD`).
     */
   def encode(value: String, keep: Char => Boolean): String =
-    // Runs over every URI component of every request; the builder is filled in one pass so an
-    // escaped byte costs three appends rather than a fresh string.
+    // Runs over every URI component of every request; each code point's bytes are escaped straight into
+    // the builder, with no substring or array a character.
     // scalafix:off DisableSyntax.var, DisableSyntax.while
-    val bytes = value.getBytes(StandardCharsets.UTF_8)
-    val out = new java.lang.StringBuilder(bytes.length)
+    val out = new java.lang.StringBuilder(value.length)
     var i = 0
-    while i < bytes.length do
-      val b = bytes(i)
-      val c = (b & 0xff).toChar
-      if b >= 0 && keep(c) then out.append(c)
+    while i < value.length do
+      val c = value.charAt(i)
+      if c < 0x80 && keep(c) then
+        out.append(c)
+        i += 1
       else
-        out.append('%')
-        out.append(hexDigit((b >> 4) & 0xf))
-        out.append(hexDigit(b & 0xf))
-      i += 1
+        val cp = codePointAt(value, i)
+        utf8(orReplacement(cp), b => out.append('%').append(hexDigit(b >> 4)).append(hexDigit(b & 0xf)): Unit)
+        i += width(cp)
     out.toString
     // scalafix:on DisableSyntax.var, DisableSyntax.while
   end encode
 
-  /** Decodes percent-escapes into UTF-8 text, rejecting a truncated or non-hex escape and escaped
-    * bytes that are not well-formed UTF-8 - the URI component discipline.
+  /** Decodes percent-escapes into UTF-8 text - the URI component discipline. A truncated or non-hex
+    * escape, escaped bytes that are not well-formed UTF-8, and an unpaired surrogate are
+    * `Malformed`, naming the index in `value` where decoding fails.
     */
   def decode(value: String): Either[Malformed, String] =
     run(value, lenient = false)
 
-  /** Decodes percent-escapes into UTF-8 text totally: an invalid escape passes through literally
-    * and an ill-formed byte sequence becomes U+FFFD - the form-parsing discipline. Deliberately
-    * lenient; reach for [[decode]] wherever the input claims to be a well-formed URI component.
+  /** Decodes percent-escapes into UTF-8 text totally - the form-parsing discipline: an invalid
+    * escape passes through literally, each maximal ill-formed subpart of the bytes becomes U+FFFD
+    * (as `UTF8.decodeLenient` gives it), and so does an unpaired surrogate. Reach for [[decode]]
+    * wherever the input claims to be a well-formed URI component.
     */
   def decodeLenient(value: String): String =
     run(value, lenient = true) match
@@ -106,26 +107,73 @@ object Percent:
         else if lenient then
           out.write('%'.toInt)
           i += 1
-        else if i + 2 >= value.length then error = Some(Malformed("truncated percent-escape"))
+        else if i + 2 >= value.length then error = Some(Malformed(s"truncated percent-escape at index $i"))
         else error = Some(Malformed(s"malformed percent-escape at index $i"))
       else if c < 0x80 then
         out.write(c.toInt)
         i += 1
       else
-        val end =
-          if Character.isHighSurrogate(c) && i + 1 < value.length && Character.isLowSurrogate(value.charAt(i + 1))
-          then i + 2
-          else i + 1
-        val bytes = value.substring(i, end).getBytes(StandardCharsets.UTF_8)
-        out.write(bytes, 0, bytes.length)
-        i = end
+        val cp = codePointAt(value, i)
+        if cp < 0 && !lenient then error = Some(Malformed(s"unpaired surrogate at index $i"))
+        else
+          utf8(orReplacement(cp), out.write)
+          i += width(cp)
       end if
     end while
     error match
       case Some(e) => Left(e)
       case None    =>
-        val bytes = out.toByteArray
-        if lenient then Right(UTF8.decodeLenient(Slice.of(bytes))) else UTF8.decode(Slice.of(bytes))
+        val bytes = Slice.of(out.toByteArray)
+        if lenient then Right(UTF8.decodeLenient(bytes))
+        else
+          UTF8.decode(bytes).left.map { _ =>
+            UTF8.scan(bytes) match
+              case UTF8.Scan.Truncated(at) => Malformed(s"truncated UTF-8 sequence at index ${inputIndex(value, at)}")
+              case UTF8.Scan.IllFormed(at) => Malformed(s"ill-formed UTF-8 sequence at index ${inputIndex(value, at)}")
+              case UTF8.Scan.WellFormed    => Malformed("ill-formed UTF-8") // unreachable: decode refused it
+          }
+    end match
     // scalafix:on DisableSyntax.var, DisableSyntax.while
   end run
+
+  // The code point at `i`, or -1 where `i` holds an unpaired surrogate.
+  private def codePointAt(value: String, i: Int): Int =
+    val c = value.charAt(i)
+    if !Character.isSurrogate(c) then c.toInt
+    else if Character.isHighSurrogate(c) && i + 1 < value.length && Character.isLowSurrogate(value.charAt(i + 1)) then
+      Character.toCodePoint(c, value.charAt(i + 1))
+    else -1
+
+  private inline def orReplacement(cp: Int): Int = if cp < 0 then 0xfffd else cp
+
+  // The UTF-16 units a code point takes in `value`; an unpaired surrogate takes one.
+  private inline def width(cp: Int): Int = if cp >= 0x10000 then 2 else 1
+
+  private inline def utf8Length(cp: Int): Int = if cp < 0x80 then 1 else if cp < 0x800 then 2 else if cp < 0x10000 then 3 else 4
+
+  private inline def utf8(cp: Int, inline emit: Int => Unit): Unit =
+    if cp < 0x80 then emit(cp)
+    else if cp < 0x800 then
+      emit(0xc0 | (cp >> 6))
+      emit(0x80 | (cp & 0x3f))
+    else if cp < 0x10000 then
+      emit(0xe0 | (cp >> 12))
+      emit(0x80 | ((cp >> 6) & 0x3f))
+      emit(0x80 | (cp & 0x3f))
+    else
+      emit(0xf0 | (cp >> 18))
+      emit(0x80 | ((cp >> 12) & 0x3f))
+      emit(0x80 | ((cp >> 6) & 0x3f))
+      emit(0x80 | (cp & 0x3f))
+
+  // The index in `value` of the escape or character that decoded to byte `at`. Every escape before a
+  // refused byte is well-formed, so each consumes three characters for one byte.
+  private def inputIndex(value: String, at: Int): Int =
+    @tailrec def go(i: Int, byte: Int): Int =
+      if byte >= at || i >= value.length then i
+      else if value.charAt(i) == '%' then go(i + 3, byte + 1)
+      else
+        val cp = codePointAt(value, i)
+        go(i + width(cp), byte + utf8Length(orReplacement(cp)))
+    go(0, 0)
 end Percent

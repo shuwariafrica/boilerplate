@@ -36,22 +36,26 @@ extension (acquire: IO[Slice[Write]])
     * `acquire` so the slice is erased from the moment it exists.
     *
     * The view is valid until the effect `f` returns completes. A caller that imports
-    * `language.experimental.captureChecking` cannot return it, a view re-sliced from it or a closure
-    * over it, nor store it; a fiber started inside `f` is not tracked, and must not outlive that effect.
+    * `language.experimental.captureChecking` cannot return it, a view re-sliced from it or a
+    * closure over it, nor store it; a fiber started inside `f` is not tracked, and must not outlive
+    * that effect.
     */
   // A scoped continuation, not a resource yielding the slice: a `Resource` has no binder to root the
   // view's lifetime in, so a caller's `use` could read the slice after the wipe.
   def wiping[E <: Throwable, A](f: Slice[Write]^ => Eff[E, A]): Eff[E, A] =
     Resource.make(acquire)(s => IO(s.wipe())).use(s => f(s).absolve)
+end extension
 
 extension (s: Secret)
-  /** Runs `f` on a read view of the bytes and then the effect it returns, holding the read guard for
-    * both - so a concurrent `destroy` cannot erase the bytes part-way through the operation, not
-    * merely part-way through the call.
+  /** Runs `f` on a read view of the bytes and then the effect it returns, holding the read guard
+    * for both - so a concurrent `destroy` cannot erase the bytes part-way through the operation,
+    * not merely part-way through the call.
     *
     * The view is valid until the effect `f` returns completes. A caller that imports
-    * `language.experimental.captureChecking` cannot return it, a view re-sliced from it or a closure
-    * over it, nor store it; a fiber started inside `f` is not tracked, and must not outlive that effect.
+    * `language.experimental.captureChecking` cannot return it, a view re-sliced from it or a
+    * closure over it, nor store it; a fiber started inside `f` is not tracked, and must not outlive
+    * that effect.
     */
   def useEff[E <: Throwable, A](f: Slice[Read]^ => Eff[E, A]): Eff[E, A] =
     IO(Secret.enter(s)).bracket(_ => Secret.unguarded(s)(f).absolve)(_ => IO(Secret.exit(s)))
+end extension

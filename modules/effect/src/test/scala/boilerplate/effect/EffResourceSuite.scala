@@ -243,9 +243,11 @@ class EffResourceSuite extends CatsEffectSuite:
     val _ = summon[used.type <:< Eff[NotFound | Invalid, Nothing]]
     val _ = summon[surrounded.type <:< Eff[NotFound | Invalid, Nothing]]
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "def f(r: boilerplate.effect.EffResource[boilerplate.effect.AppError.NotFound, Int]): boilerplate.effect.EffResource[boilerplate.effect.AppError.NotFound, Int] = r.evalMap(_ => boilerplate.effect.Eff.fail(boilerplate.effect.IOError.Closed))"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "def f(r: boilerplate.effect.EffResource[boilerplate.effect.AppError.NotFound, Int]): boilerplate.effect.EffResource[boilerplate.effect.AppError.NotFound, Int] = r.evalMap(_ => boilerplate.effect.Eff.fail(boilerplate.effect.IOError.Closed))"
+        )
+        .exists(_.message.contains("Required: boilerplate.effect.AppError.NotFound"))
     )
     run(sequenced.use(n => Eff.succeed(n))).map(r => assertEquals(r, Right(2)))
 

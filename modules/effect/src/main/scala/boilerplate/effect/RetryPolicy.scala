@@ -23,6 +23,8 @@ package boilerplate.effect
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 
+import boilerplate.Check
+
 /** Declarative retry pacing, interpreted by the policy-driven
   * [[boilerplate.effect.Eff$ Eff]]`.retry` overloads.
   *
@@ -77,7 +79,7 @@ object RetryPolicy:
 
   /** A policy with the same delay before every retry and no bounds. */
   def constant(delay: FiniteDuration): RetryPolicy =
-    require(delay >= Duration.Zero, "delay must be non-negative")
+    Check(delay >= Duration.Zero, "delay must be non-negative")
     RetryPolicy(Backoff.Constant(delay), None, None, None, None)
 
   /** As
@@ -90,8 +92,8 @@ object RetryPolicy:
     * refined.
     */
   def exponential(initial: FiniteDuration, factor: Double): RetryPolicy =
-    require(initial >= Duration.Zero, "initial must be non-negative")
-    require(factor > 0, "factor must be positive")
+    Check(initial >= Duration.Zero, "initial must be non-negative")
+    Check(factor > 0, "factor must be positive")
     RetryPolicy(Backoff.Exponential(initial, factor), None, None, None, None)
 
   /** As
@@ -104,8 +106,8 @@ object RetryPolicy:
     * refined.
     */
   def fullJitter(initial: FiniteDuration, factor: Double): RetryPolicy =
-    require(initial >= Duration.Zero, "initial must be non-negative")
-    require(factor > 0, "factor must be positive")
+    Check(initial >= Duration.Zero, "initial must be non-negative")
+    Check(factor > 0, "factor must be positive")
     RetryPolicy(Backoff.FullJitter(initial, factor), None, None, None, None)
 
   /** As
@@ -118,8 +120,8 @@ object RetryPolicy:
     * unbounded until refined.
     */
   def decorrelated(base: FiniteDuration, factor: Double): RetryPolicy =
-    require(base >= Duration.Zero, "base must be non-negative")
-    require(factor > 0, "factor must be positive")
+    Check(base >= Duration.Zero, "base must be non-negative")
+    Check(factor > 0, "factor must be positive")
     RetryPolicy(Backoff.Decorrelated(base, factor), None, None, None, None)
 
   extension (self: RetryPolicy)
@@ -128,17 +130,17 @@ object RetryPolicy:
 
     /** Caps each individual delay. */
     def withMaxDelay(d: FiniteDuration): RetryPolicy =
-      require(d >= Duration.Zero, "maxDelay must be non-negative")
+      Check(d >= Duration.Zero, "maxDelay must be non-negative")
       self.copy(maxDelay = Some(d))
 
     /** Budgets total sleeping time; retrying stops rather than sleep beyond it. */
     def withMaxCumulativeDelay(d: FiniteDuration): RetryPolicy =
-      require(d >= Duration.Zero, "maxCumulativeDelay must be non-negative")
+      Check(d >= Duration.Zero, "maxCumulativeDelay must be non-negative")
       self.copy(maxCumulativeDelay = Some(d))
 
     /** Starts the schedule over after an attempt that ran at least `d` before failing. */
     def withResetAfter(d: FiniteDuration): RetryPolicy =
-      require(d > Duration.Zero, "resetAfter must be positive")
+      Check(d > Duration.Zero, "resetAfter must be positive")
       self.copy(resetAfter = Some(d))
   end extension
 end RetryPolicy

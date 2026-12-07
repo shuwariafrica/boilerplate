@@ -67,7 +67,9 @@ class CrossModuleValueSuite extends FunSuite:
       """
       boilerplate.PositiveInt.wrap(0)
       """
-    assert(errors.nonEmpty, "wrap was accessible outside the companion's scope")
+    assert(errors.exists(_.message.contains("protected method wrap can only be accessed from object PositiveInt")),
+           errors.map(_.message).mkString("\n")
+    )
 
   test("SecretToken constructs and extracts across the boundary"):
     val token = SecretToken("my-secret")

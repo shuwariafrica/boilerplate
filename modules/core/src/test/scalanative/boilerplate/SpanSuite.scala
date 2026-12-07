@@ -94,7 +94,7 @@ class SpanSuite extends munit.FunSuite:
     val dst = Span.of(new Array[Float](4))
     assertEquals(logits.drop(vocabulary / 3).copyInto(dst), 4)
     assertEquals(dst(0), 1000.0f)
-    assert(typeCheckErrors("logits.copyInto(logits)").nonEmpty)
+    assert(typeCheckErrors("logits.copyInto(logits)").exists(_.message.contains("Required: boilerplate.Span[Float, boilerplate.Write]^")))
 
   test("Short, Long and Double arrays give writable views"):
     assertEquals(Span.of(Array[Short](1, 2))(1), 2.toShort)
@@ -110,7 +110,7 @@ class SpanSuite extends munit.FunSuite:
   test("update and apply past 2^29 floats reach the element at its byte offset, without wrapping"):
     // A real 2 GiB region, of which one page is touched; a machine refusing it fails here by name.
     val region = scala.scalanative.libc.stdlib.malloc(((1L << 31) + 8).toUSize)
-    assert(region.toLong != 0L, "a 2 GiB region could not be allocated")
+    assert(region != null, "a 2 GiB region could not be allocated") // scalafix:ok DisableSyntax.null
     try
       val floats = region.asInstanceOf[Ptr[Float]] // scalafix:ok DisableSyntax.asInstanceOf
       val view = Span.writable(floats, (1 << 29) + 2)

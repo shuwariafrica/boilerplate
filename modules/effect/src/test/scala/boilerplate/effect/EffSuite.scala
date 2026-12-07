@@ -1029,23 +1029,29 @@ class EffSuite extends CatsEffectSuite:
 
   test("a union channel cannot be claimed narrower than it is"):
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "val bad: boilerplate.effect.Eff[boilerplate.effect.IOError, String] = boilerplate.effect.Channel.sequenced"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "val bad: boilerplate.effect.Eff[boilerplate.effect.IOError, String] = boilerplate.effect.Channel.sequenced"
+        )
+        .exists(_.message.contains("Required: boilerplate.effect.Eff[boilerplate.effect.IOError, String]"))
     )
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "val bad: boilerplate.effect.Eff[boilerplate.effect.AppError, (Int, String)] = boilerplate.effect.Channel.paired"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "val bad: boilerplate.effect.Eff[boilerplate.effect.AppError, (Int, String)] = boilerplate.effect.Channel.paired"
+        )
+        .exists(_.message.contains("Required: boilerplate.effect.Eff[boilerplate.effect.AppError, (Int, String)]"))
     )
 
   test("a raw IO argument contributes Nothing, and an infallible receiver contributes nothing either"):
     val _ = summon[Channel.rawArgument.type <:< Eff[IOError, String]]
     val _ = summon[Channel.infallibleReceiver.type <:< Eff[AppError, String]]
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "val bad: boilerplate.effect.UEff[String] = boilerplate.effect.Channel.rawArgument"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "val bad: boilerplate.effect.UEff[String] = boilerplate.effect.Channel.rawArgument"
+        )
+        .exists(_.message.contains("Required: boilerplate.effect.UEff[String]"))
     )
     run(Channel.rawArgument).map(r => assertEquals(r, Right("x")))
 
@@ -1074,9 +1080,11 @@ class EffSuite extends CatsEffectSuite:
     // continuation whose channel comes from an `if`/`match` loses precision. Documented on `Eff`;
     // the remedy is to ascribe the lambda's result or its branches, as `Channel.ascribed` does.
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "val precise: boilerplate.effect.Eff[boilerplate.effect.IOError.Closed.type | boilerplate.effect.AppError.Timeout.type, Nothing] = boilerplate.effect.Channel.branched"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "val precise: boilerplate.effect.Eff[boilerplate.effect.IOError.Closed.type | boilerplate.effect.AppError.Timeout.type, Nothing] = boilerplate.effect.Channel.branched"
+        )
+        .exists(_.message.contains("Exception & scala.util.control.NoStackTrace"))
     )
     val _ = summon[Channel.ascribed.type <:< Eff[Closed.type | Timeout.type, Nothing]]
 
@@ -1093,9 +1101,11 @@ class EffSuite extends CatsEffectSuite:
     // generic instantiation widens it. Documented on `Eff`; the remedy is an explicit type argument.
     val _ = summon[Channel.enumArm.type <:< Eff[Refused, Nothing]]
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "val precise: boilerplate.effect.Eff[boilerplate.effect.Refused.Malformed.type, Nothing] = boilerplate.effect.Channel.enumArm"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "val precise: boilerplate.effect.Eff[boilerplate.effect.Refused.Malformed.type, Nothing] = boilerplate.effect.Channel.enumArm"
+        )
+        .exists(_.message.contains("boilerplate.effect.Eff[boilerplate.effect.Refused, Nothing]"))
     )
     val pinned: Eff[Refused.Malformed.type, Nothing] = Eff.fail[Refused.Malformed.type](Refused.Malformed)
     // A `case object` arm is unaffected - the control the limit is measured against.
@@ -1132,7 +1142,11 @@ class EffSuite extends CatsEffectSuite:
     )
 
   test("the counted retry overload is gone; only the policy overloads remain"):
-    assert(!scala.compiletime.testing.typeChecks("boilerplate.effect.Eff.retry(boilerplate.effect.Eff.succeed(1), 3)"))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("boilerplate.effect.Eff.retry(boilerplate.effect.Eff.succeed(1), 3)")
+        .exists(_.message.contains("None of the overloaded alternatives of method retry in object Eff"))
+    )
     assert(
       scala.compiletime.testing.typeChecks(
         "boilerplate.effect.Eff.retry(boilerplate.effect.Eff.succeed(1), boilerplate.effect.RetryPolicy.constant(scala.concurrent.duration.Duration.Zero))"
@@ -1140,12 +1154,28 @@ class EffSuite extends CatsEffectSuite:
     )
 
   test("the Show, Eq and PartialOrder givens are gone - they delegated to instances only a test kit defines"):
-    assert(!scala.compiletime.testing.typeChecks("summon[cats.Show[boilerplate.effect.UEff[Int]]]"))
-    assert(!scala.compiletime.testing.typeChecks("summon[cats.Eq[boilerplate.effect.UEff[Int]]]"))
-    assert(!scala.compiletime.testing.typeChecks("summon[cats.kernel.PartialOrder[boilerplate.effect.UEff[Int]]]"))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("summon[cats.Show[boilerplate.effect.UEff[Int]]]")
+        .exists(_.message.contains("No given instance of type cats.Show[boilerplate.effect.UEff[Int]]"))
+    )
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("summon[cats.Eq[boilerplate.effect.UEff[Int]]]")
+        .exists(_.message.contains("No given instance of type cats.kernel.Eq[boilerplate.effect.UEff[Int]]"))
+    )
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("summon[cats.kernel.PartialOrder[boilerplate.effect.UEff[Int]]]")
+        .exists(_.message.contains("No given instance of type cats.kernel.PartialOrder[boilerplate.effect.UEff[Int]]"))
+    )
 
   test("the top-level TypeTest for the empty channel is gone"):
-    assert(!scala.compiletime.testing.typeChecks("summon[scala.reflect.TypeTest[Throwable, Nothing]]"))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("summon[scala.reflect.TypeTest[Throwable, Nothing]]")
+        .exists(_.message.contains("No TypeTest available for [Throwable, Nothing]"))
+    )
 
   test("evalOn preserves both channels across the executor shift"):
     for

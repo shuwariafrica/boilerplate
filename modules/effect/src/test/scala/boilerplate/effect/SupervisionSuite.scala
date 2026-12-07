@@ -60,6 +60,12 @@ class SupervisionSuite extends CatsEffectSuite:
   test("with resetAfter a worker that ran long enough is restarted every time, from the first delay"):
     supervised(hourly, policy.withResetAfter(10.minutes)).map(r => assertEquals(r, (Right(()), 10, List.fill(9)(1.second))))
 
+  test("with resetAfter each healthy run is given a fresh cumulative-delay budget"):
+    // The budget holds one delay: without the reset the second retry would exceed it.
+    val budget = RetryPolicy.constant(1.second).withMaxCumulativeDelay(1.second)
+    supervised(hourly, budget).map(r => assertEquals(r, (Left(Crashed(2)), 2, List(1.second)))) *>
+      supervised(hourly, budget.withResetAfter(10.minutes)).map(r => assertEquals(r, (Right(()), 10, List.fill(9)(1.second))))
+
   test("with resetAfter a crash loop still backs off and stops at its bound"):
     supervised(crashing, policy.withResetAfter(10.minutes)).map(r => assertEquals(r, (Left(Crashed(3)), 3, List(1.second, 2.seconds))))
 

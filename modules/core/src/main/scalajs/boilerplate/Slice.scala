@@ -28,19 +28,19 @@ import scala.compiletime.erasedValue
 import scala.compiletime.error
 import scala.language.experimental.captureChecking
 
-/** A bounds-checked view over bytes someone else owns - the ecosystem's one byte-slice vocabulary. A
-  * `Slice` never owns, frees or outlives its memory: it is valid while the owner keeps that memory alive.
+/** A bounds-checked view over bytes someone else owns - the ecosystem's one byte-slice vocabulary.
+  * A `Slice` never owns, frees or outlives its memory: it is valid while the owner keeps that
+  * memory alive.
   *
-  * `P` is the permission the view grants. Every view reads; a `Slice[Write]` also writes in place, and is
-  * a `Slice[Read]` by subtyping, so a reader accepts either. Re-slicing keeps the permission. Its
-  * operations are the extensions in [[Slice$ Slice]].
+  * `P` is the permission the view grants. Every view reads; a `Slice[Write]` also writes in place,
+  * and is a `Slice[Read]` by subtyping, so a reader accepts either. Re-slicing keeps the
+  * permission. Its operations are the extensions in [[Slice$ Slice]].
   *
   * `==` between views does not compile: compare content with `contentEquals`, or with
   * `constantTimeEquals` where timing must not reveal the bytes.
   *
-  * `unsafeArray` and `unsafeOffset` hand the viewed range to an API that takes an array range. They are
-  * outside the permission: a write through them is not refused, whatever
-  * `P` is.
+  * `unsafeArray` and `unsafeOffset` hand the viewed range to an API that takes an array range. They
+  * are outside the permission: a write through them is not refused, whatever `P` is.
   */
 final class Slice[+P <: Read] private (val unsafeArray: Array[Byte], val unsafeOffset: Int, val length: Int)
 
@@ -50,11 +50,11 @@ object Slice:
   def of(array: Array[Byte]): Slice[Write] =
     if array.length == 0 then empty else new Slice[Write](array, 0, array.length)
 
-  /** A writable view over `array[offset, offset + length)`; the range must lie within `array`. A zero
-    * length gives [[empty]], which keeps no reference to `array`.
+  /** A writable view over `array[offset, offset + length)`; the range must lie within `array`. A
+    * zero length gives [[empty]], which keeps no reference to `array`.
     */
   def of(array: Array[Byte], offset: Int, length: Int): Slice[Write] =
-    require(offset >= 0 && length >= 0 && length <= array.length && offset <= array.length - length, "slice bounds")
+    Check(offset >= 0 && length >= 0 && length <= array.length && offset <= array.length - length, "slice bounds")
     if length == 0 then empty else new Slice[Write](array, offset, length)
 
   /** The view of no bytes. */
@@ -63,19 +63,19 @@ object Slice:
   extension [P <: Read](s: Slice[P]^)
     /** A view of the first `n` bytes, with the same permission. Requires `0 <= n <= length`. */
     def take(n: Int): Slice[P]^{s} =
-      require(0 <= n && n <= s.length, "take bounds")
+      Check(0 <= n && n <= s.length, "take bounds")
       new Slice[P](s.unsafeArray, s.unsafeOffset, n)
 
     /** A view past the first `n` bytes, with the same permission. Requires `0 <= n <= length`. */
     def drop(n: Int): Slice[P]^{s} =
-      require(0 <= n && n <= s.length, "drop bounds")
+      Check(0 <= n && n <= s.length, "drop bounds")
       new Slice[P](s.unsafeArray, s.unsafeOffset + n, s.length - n)
 
     /** A view of the bytes `[from, until)`, with the same permission. Requires
       * `0 <= from <= until <= length`.
       */
     def slice(from: Int, until: Int): Slice[P]^{s} =
-      require(0 <= from && from <= until && until <= s.length, "slice bounds")
+      Check(0 <= from && from <= until && until <= s.length, "slice bounds")
       new Slice[P](s.unsafeArray, s.unsafeOffset + from, until - from)
   end extension
 
@@ -92,8 +92,8 @@ object Slice:
       System.arraycopy(s.unsafeArray, s.unsafeOffset, out, 0, s.length)
       out
 
-    /** Copies `min(length, dst.length)` bytes into `dst`, returning the number copied. The two views may
-      * overlap.
+    /** Copies `min(length, dst.length)` bytes into `dst`, returning the number copied. The two
+      * views may overlap.
       */
     def copyInto(dst: Slice[Write]^): Int =
       val n = math.min(s.length, dst.length)
@@ -102,17 +102,17 @@ object Slice:
 
     /** The byte at `i`. Requires `0 <= i < length`. */
     def apply(i: Int): Byte =
-      require(0 <= i && i < s.length, "index out of range")
+      Check(0 <= i && i < s.length, "index out of range")
       s.unsafeArray(s.unsafeOffset + i)
 
     /** Whether both views span the same bytes. Not constant-time: see [[constantTimeEquals]]. */
     def contentEquals(that: Slice[Read]^): Boolean =
       s.length == that.length && sameBytes(s.unsafeArray, s.unsafeOffset, that.unsafeArray, that.unsafeOffset, s.length)
 
-    /** Whether both views span the same bytes, in a time that does not depend on where they differ - for
-      * secrets, MACs and authentication tags. Views of different lengths are unequal, and that check is
-      * not constant-time: lengths are taken to be public. The loop has no data-dependent exit; what the
-      * JavaScript engine's JIT makes of it was not inspected.
+    /** Whether both views span the same bytes, in a time that does not depend on where they differ -
+      * for secrets, MACs and authentication tags. Views of different lengths are unequal, and that
+      * check is not constant-time: lengths are taken to be public. The loop has no data-dependent
+      * exit; what the JavaScript engine's JIT makes of it was not inspected.
       */
     def constantTimeEquals(that: Slice[Read]^): Boolean =
       s.length == that.length && ctEquals(s.unsafeArray, s.unsafeOffset, that.unsafeArray, that.unsafeOffset, s.length)
@@ -121,7 +121,7 @@ object Slice:
       * `0 <= from <= length`.
       */
     def indexOf(byte: Byte, from: Int): Int =
-      require(0 <= from && from <= s.length, "index out of range")
+      Check(0 <= from && from <= s.length, "index out of range")
       val a = s.unsafeArray
       val o = s.unsafeOffset
       @tailrec def go(i: Int): Int =
@@ -131,7 +131,9 @@ object Slice:
     /** The index of the first `byte`, or -1 when there is none. */
     def indexOf(byte: Byte): Int = indexOf(byte, 0)
 
-    /** Reads a big-endian `Short`, `Int` or `Long` (per `A`) at `offset`; an out-of-range read raises. */
+    /** Reads a big-endian `Short`, `Int` or `Long` (per `A`) at `offset`; an out-of-range read
+      * raises.
+      */
     inline def readBE[A](offset: Int): A =
       inline erasedValue[A] match
         case _: Short => beShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
@@ -151,18 +153,18 @@ object Slice:
   extension (s: Slice[Write]^)
     /** Writes `value` as the byte at `i`, enabling `s(i) = value`. Requires `0 <= i < length`. */
     def update(i: Int, value: Byte): Unit =
-      require(0 <= i && i < s.length, "index out of range")
+      Check(0 <= i && i < s.length, "index out of range")
       s.unsafeArray(s.unsafeOffset + i) = value
 
     /** Overwrites the viewed bytes with zeros, to erase secret material after use. Best-effort on a
-      * managed runtime, which may keep copies (a moving collector, register spills) no in-place erase
-      * reaches.
+      * managed runtime, which may keep copies (a moving collector, register spills) no in-place
+      * erase reaches.
       */
     def wipe(): Unit =
       java.util.Arrays.fill(s.unsafeArray, s.unsafeOffset, s.unsafeOffset + s.length, 0.toByte)
 
-    /** Writes `value` - a `Short`, `Int` or `Long`, per `A` - big-endian at `offset`; an out-of-range
-      * write raises.
+    /** Writes `value` - a `Short`, `Int` or `Long`, per `A` - big-endian at `offset`; an
+      * out-of-range write raises.
       */
     inline def writeBE[A](offset: Int, value: A): Unit =
       inline erasedValue[A] match
@@ -193,8 +195,8 @@ object Slice:
     go(0, 0) == 0
 
   // Every scalar check: `o + width` is never formed, so an offset near Int.MaxValue cannot wrap past it.
-  private inline def within(s: Slice[Read]^, o: Int, width: Int, what: String): Unit =
-    require(o >= 0 && o <= s.length - width, what)
+  private inline def within(s: Slice[Read]^, o: Int, width: Int, inline what: String): Unit =
+    Check(o >= 0 && o <= s.length - width, what)
 
   // The concrete readers and writers the inline readBE/readLE/writeBE/writeLE expand to.
   @publicInBinary private[Slice] def beShort(s: Slice[Read]^, o: Int): Short =
@@ -305,4 +307,7 @@ object Slice:
 
   private[boilerplate] def decodeString(s: Slice[Read]^): String =
     new String(s.unsafeArray, s.unsafeOffset, s.length, StandardCharsets.UTF_8)
+
+  private[boilerplate] def decodeString(s: Slice[Read]^, from: Int, until: Int): String =
+    new String(s.unsafeArray, s.unsafeOffset + from, until - from, StandardCharsets.UTF_8)
 end Slice

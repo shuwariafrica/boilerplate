@@ -14,18 +14,23 @@ object Checks:
     Check("formatting", "formatting", "scalafmtCheckAll; scalafmtSbtCheck"),
     Check("linting", "linting", "scalafixAll --check"),
     Check("headers", "file headers", "headerCheckAll"),
-    Check("exclusions", "the capture-checked exclusion list", "checkCaptureCheckedExclusions"),
     Check("inline", "inline by-name parameters in capture-checked sources", "checkCaptureCheckedInline"),
     Check("fixtures", "the compile fixtures", "checkCompileFixtures"),
+    Check("scripts", "the shell scripts", "checkScripts"),
     Check("workflow", "the analysis steps against project/Checks.scala", "checkWorkflow")
   )
 
   val checkWorkflow =
     taskKey[Unit]("Verify the CI analysis job runs one step per check and reports every one.")
 
+  val checkScripts =
+    taskKey[Unit]("Run ShellCheck and shfmt, configured by .shellcheckrc and .editorconfig, over the CI scripts.")
+
   private val workflowPath = ".github/workflows/build.yml"
   private val job = "static_analysis"
   private val reporter = ".github/scripts/report-checks.sh"
+  // `release` is not among them: it is a copy of the organisation's common release script, fixed there.
+  private val scripts = ".github/scripts"
 
   private def stepName(c: Check): String = s"Check ${c.what}"
   private def stepRun(c: Check): String = s"""sbt --server "${c.command}""""
@@ -40,6 +45,18 @@ object Checks:
       val problems = workflowProblems(IO.read(file))
       if problems.nonEmpty then
         sys.error(problems.mkString(s"$workflowPath does not match the checks in project/Checks.scala:\n  ", "\n  ", ""))
+    },
+    LocalRootProject / checkScripts := Def.uncached {
+      val root = (LocalRootProject / baseDirectory).value
+      val files = IO.listFiles(root / scripts).filter(_.getName.endsWith(".sh")).map(_.getAbsolutePath).sorted.toList
+      if files.isEmpty then sys.error(s"no scripts under $scripts")
+      val failed = List(List("shellcheck"), List("shfmt", "-d")).flatMap { tool =>
+        val code =
+          try scala.sys.process.Process(tool ++ files, root).!
+          catch case _: java.io.IOException => sys.error(s"${tool.head} is not installed")
+        Option.when(code != 0)(s"${tool.head} exited $code")
+      }
+      if failed.nonEmpty then sys.error(failed.mkString("Shell scripts failed: ", "; ", ""))
     }
   )
 

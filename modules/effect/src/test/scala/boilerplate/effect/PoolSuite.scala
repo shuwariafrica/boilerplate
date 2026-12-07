@@ -290,18 +290,25 @@ class PoolSuite extends CatsEffectSuite:
   test("Config's only door is the validated one - the raw constructor and copy are out of reach"):
     assert(scala.compiletime.testing.typeChecks("boilerplate.effect.Pool.Config(1)"))
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "boilerplate.effect.Pool.Config(0, boilerplate.effect.Pool.Exhaustion.Fail, None, (_: boilerplate.effect.Pool.Event) => cats.effect.IO.unit)"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "boilerplate.effect.Pool.Config(0, boilerplate.effect.Pool.Exhaustion.Fail, None, (_: boilerplate.effect.Pool.Event) => cats.effect.IO.unit)"
+        )
+        .exists(_.message.contains("(Int, boilerplate.effect.Pool.Exhaustion, None.type,"))
     )
-    assert(!scala.compiletime.testing.typeChecks("boilerplate.effect.Pool.Config(1).copy(capacity = 0)"))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("boilerplate.effect.Pool.Config(1).copy(capacity = 0)")
+        .exists(_.message.contains("private method copy can only be accessed from class Config"))
+    )
 
   test("a pooled value is a reference - a primitive element type is refused with the bound"):
     val errors = scala.compiletime.testing.typeCheckErrors(
       "val p: boilerplate.effect.Pool[boilerplate.effect.ConnError, Int] = ???"
     )
-    assert(errors.nonEmpty)
-    assert(errors.exists(_.message.contains("AnyRef")), errors.map(_.message).mkString("; "))
+    assert(errors.exists(_.message.contains("Type argument Int does not conform to upper bound AnyRef")),
+           errors.map(_.message).mkString("; ")
+    )
     assert(
       scala.compiletime.testing.typeChecks("val p: boilerplate.effect.Pool[boilerplate.effect.ConnError, boilerplate.effect.Handle] = ???")
     )
@@ -336,9 +343,11 @@ class PoolSuite extends CatsEffectSuite:
       )
     )
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "def f(p: boilerplate.effect.Pool[boilerplate.effect.ConnError, boilerplate.effect.Conn]): boilerplate.effect.EffResource[boilerplate.effect.ConnError, boilerplate.effect.Conn] = p.lease"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "def f(p: boilerplate.effect.Pool[boilerplate.effect.ConnError, boilerplate.effect.Conn]): boilerplate.effect.EffResource[boilerplate.effect.ConnError, boilerplate.effect.Conn] = p.lease"
+        )
+        .exists(_.message.contains("boilerplate.effect.ConnError | boilerplate.effect.Pool.Exhausted,"))
     )
 
   // A pool of one whose reset records each entry it resets, takes a second of virtual time, and refuses
@@ -390,6 +399,26 @@ class PoolSuite extends CatsEffectSuite:
                   }
       // 4 s of the holder's use remain, then its 1 s reset.
       yield assertEquals(waited, 5.seconds)
+    }
+
+  test("an entry whose reset is running when the pool closes is destroyed as Closed, not kept"):
+    run {
+      for
+        f <- Factory.make
+        resets <- IO.ref(List.empty[Int])
+        refuse <- IO.ref(false)
+        events <- IO.ref(List.empty[Event])
+        allocated <- resetting(f, resets, refuse, events).absolve.allocated
+        (p, close) = allocated
+        lease <- p.lease.use(_ => IO.unit).absolve.start
+        // The lease returns at once and its reset takes a second; the pool closes half-way through it.
+        _ <- IO.sleep(500.millis) *> close *> lease.joinWithNever
+        seen <- events.get
+        c <- f.counts
+      yield
+        assertEquals(c, (1, 1))
+        assert(seen.contains(Event.Destroyed(Reason.Closed)), seen)
+        assert(!seen.contains(Event.Returned), seen)
     }
 
   test("a refused reset destroys the entry, and the next lease builds another"):

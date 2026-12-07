@@ -20,8 +20,11 @@
  */
 package boilerplate
 
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+import boilerplate.nullable.*
 
 // A view whose array nothing but the view keeps reachable must keep it while other threads allocate and
 // collect. Each trial builds a fresh array of 0x5A and reads it through the view's own operations,
@@ -71,4 +74,43 @@ class SliceLivenessSuite extends munit.FunSuite:
 
   test("a readBE loop keeps an array only its view reaches while the heap churns"):
     assertEquals(corrupted(readTrial), 0)
+
+  // Views held in a heap array, where no stack slot points into their arrays: each array stays reachable
+  // through its view's pointer alone, from the first block of a 4 KiB array and from the second block of a
+  // 64 KiB one. A weak reference tracks each array; the control holds the same arrays by nothing, so its
+  // reclamation shows the collections ran.
+  @noinline private def page(size: Int): Array[Byte] =
+    val a = new Array[Byte](size)
+    java.util.Arrays.fill(a, Pattern)
+    a
+
+  @noinline private def held(n: Int, size: Int, from: Int): (Array[Slice[Write]], Array[WeakReference[Array[Byte]]]) =
+    val weak = new Array[WeakReference[Array[Byte]]](n)
+    val views = Array.tabulate(n) { i =>
+      val a = page(size)
+      weak(i) = new WeakReference(a)
+      Slice.of(a, from, size - from)
+    }
+    (views, weak)
+
+  @noinline private def unheld(n: Int, size: Int): Array[WeakReference[Array[Byte]]] =
+    Array.tabulate(n)(_ => new WeakReference(page(size)))
+
+  @noinline private def collect(): Unit =
+    (0 until 20).foreach { _ =>
+      System.gc()
+      (0 until 16000).foreach(_ => java.util.Arrays.fill(new Array[Byte](4096), 0x11.toByte))
+    }
+    System.gc()
+
+  for (size, from, n) <- List((4096, 1, 2000), (65536, 32771, 200)) do
+    test(s"views held only on the heap keep their arrays through collections: ${(size / 1024).toString} KiB from byte ${from.toString}"):
+      val (views, weak) = held(n, size, from)
+      val control = unheld(n, size)
+      collect()
+      val controlReclaimed = control.count(_.get().option.isEmpty)
+      assert(controlReclaimed >= n / 2, s"the control shows no collection: ${controlReclaimed.toString} of ${n.toString} reclaimed")
+      assertEquals(weak.count(_.get().option.isEmpty), 0, "arrays reclaimed while a view held them")
+      val wrong = views.count(v => !(0 until v.length).forall(i => v(i) == Pattern))
+      assertEquals(wrong, 0, "views whose bytes read back wrong")
 end SliceLivenessSuite

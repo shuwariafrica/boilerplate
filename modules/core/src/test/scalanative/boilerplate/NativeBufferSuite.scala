@@ -71,6 +71,22 @@ class NativeBufferSuite extends munit.FunSuite:
     assertEquals(intercept[IllegalStateException](b.use(_.length)).getMessage, "native buffer already freed")
     b.free()
 
+  test("free raises while another thread holds a view in use, and succeeds once it is done"):
+    val b = NativeBuffer.allocate(64, 8)
+    val entered = new java.util.concurrent.CountDownLatch(1)
+    val done = new java.util.concurrent.CountDownLatch(1)
+    val holder = new Thread(() => b.use { _ => entered.countDown(); done.await() })
+    holder.start()
+    entered.await()
+    val during =
+      try intercept[IllegalStateException](b.free())
+      finally
+        done.countDown()
+        holder.join()
+    assertEquals(during.getMessage, "native buffer is in use")
+    b.free()
+    assertEquals(intercept[IllegalStateException](b.use(_.length)).getMessage, "native buffer already freed")
+
   test("free wipes the bytes"):
     val b = NativeBuffer.allocate(16, 8)
     val leaked: Slice[Write] = b.use { v =>

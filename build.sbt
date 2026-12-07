@@ -121,13 +121,39 @@ val `boilerplate-c-held-buffers` =
     .settings(libraryDependencies ++= testDependencies.value)
     .settings(publish / skip := true)
 
+// Unpublished for the same reason: the stop flag's check needs a process of its own (CHeldStopFlagSuite).
+val `boilerplate-c-held-stop-flags` =
+  project
+    .in(file("modules/c-held-stop-flags"))
+    .enablePlugins(SNXPlugin)
+    .dependsOn(boilerplate.snxNative(scala3))
+    .settings(boilerplateModule)
+    .settings(libraryDependencies ++= testDependencies.value)
+    .settings(publish / skip := true)
+
+// Unpublished, so its registries fill to Capacity in a process of its own, whose heap cap is about twice
+// the binary's measured peak resident set (1.56 GiB).
+val `boilerplate-callback-capacity` =
+  project
+    .in(file("modules/callback-capacity"))
+    .enablePlugins(SNXPlugin)
+    .dependsOn(boilerplate.snxNative(scala3))
+    .settings(boilerplateModule)
+    .settings(libraryDependencies ++= testDependencies.value)
+    .settings(publish / skip := true)
+    .settings(nativeTestHeap := "3g")
+
 val `boilerplate-aggregate` =
   projectMatrix
     .in(file("."))
     .settings(publish / skip := true)
     .jvmPlatform(Seq(scala3))
     .jsPlatform(Seq(scala3))
-    .snxPlatform(Seq(scala3), Seq.empty, _.aggregate(`boilerplate-native`, `boilerplate-c-held-buffers`))
+    .snxPlatform(
+      Seq(scala3),
+      Seq.empty,
+      _.aggregate(`boilerplate-native`, `boilerplate-c-held-buffers`, `boilerplate-c-held-stop-flags`, `boilerplate-callback-capacity`)
+    )
     .aggregate(boilerplate)
     .aggregate(`boilerplate-effect`)
     .aggregate(`boilerplate-fs2`)

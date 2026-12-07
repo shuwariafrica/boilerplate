@@ -110,7 +110,11 @@ class ValueCodecSuite extends FunSuite:
 
   test("the mixin preserves the companion's Error member exactly"):
     val _ = summon[ValueCodec.Aux[WireId, WireError]]
-    assert(!scala.compiletime.testing.typeChecks("summon[boilerplate.ValueCodec.Aux[boilerplate.WireId, Nothing]]"))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("summon[boilerplate.ValueCodec.Aux[boilerplate.WireId, Nothing]]")
+        .exists(_.message.contains("No given instance of type boilerplate.ValueCodec.Aux[boilerplate.WireId, Nothing]"))
+    )
 
   test("a total-accept companion yields an infallible codec"):
     val codec = summon[ValueCodec.Aux[WireToken, Nothing]]
@@ -154,5 +158,8 @@ class ValueCodecSuite extends FunSuite:
     val errors = scala.compiletime.testing.typeCheckErrors(
       "(a: boilerplate.WireToken, b: boilerplate.WireToken) => a == b"
     )
-    assert(errors.nonEmpty, "expected == to be rejected without the Eq mixin")
+    assert(
+      errors.exists(_.message.contains("Values of types boilerplate.WireToken and boilerplate.WireToken cannot be compared with == or !=")),
+      errors.map(_.message).mkString("\n")
+    )
 end ValueCodecSuite

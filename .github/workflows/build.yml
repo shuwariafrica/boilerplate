@@ -126,13 +126,21 @@ jobs:
           if-no-files-found: error
 
   test_native:
-    name: "native / ${{ matrix.target }} / test"
+    name: "native / ${{ matrix.target }}${{ matrix.gc && format(' / {0}', matrix.gc) || '' }} / test"
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: linux-x86_64
             runner: ubuntu-26.04
+          # A view held on the heap keeps its array through runtime internals each collector keeps its own
+          # way, so the liveness suite also runs on the two collectors the release lane does not link.
+          - target: linux-x86_64
+            runner: ubuntu-26.04
+            gc: commix
+          - target: linux-x86_64
+            runner: ubuntu-26.04
+            gc: boehm
           - target: linux-aarch_64
             runner: ubuntu-26.04-arm
           - target: osx-aarch_64
@@ -183,8 +191,22 @@ jobs:
           "LLVM_BIN=$vs\VC\Tools\Llvm\$sub\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Test
+        if: matrix.gc == ''
         shell: bash
         run: sbt --server "boilerplate-aggregateNative/Test/testOnly *"
+
+      - name: Install libgc
+        if: matrix.gc == 'boehm'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libgc-dev
+
+      - name: Test view liveness on ${{ matrix.gc }}
+        if: matrix.gc != ''
+        shell: bash
+        run: >-
+          sbt --server
+          "set LocalProject(\"boilerplateNative\") / SNX.gc := scala.scalanative.build.GC.${{ matrix.gc }}"
+          "boilerplateNative/Test/testOnly boilerplate.SliceLivenessSuite"
 
       # Stage native artefacts UNSIGNED on a release tag; the release job signs the merged tree centrally
       # on Linux (the Windows VS2026 images have no gpg). Each artefact is published from exactly one
@@ -192,7 +214,7 @@ jobs:
       # coordinate), while the platform-independent UNCLASSIFIED native libs (core/effect) are
       # published once, from linux-x86_64 only.
       - name: Stage Native Artefacts
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.gc == ''
         shell: bash
         run: |
           if [ "${{ matrix.target }}" = "linux-x86_64" ]; then
@@ -202,7 +224,7 @@ jobs:
           fi
 
       - name: Upload Staging Tree
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.gc == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: staging-${{ matrix.target }}
@@ -233,6 +255,10 @@ jobs:
       - name: Set up Coursier cache
         uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
 
+      - name: Set up ShellCheck and shfmt
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends shellcheck shfmt
+
       - name: Check formatting
         id: formatting
         continue-on-error: true
@@ -251,12 +277,6 @@ jobs:
         shell: bash
         run: sbt --server "headerCheckAll"
 
-      - name: Check the capture-checked exclusion list
-        id: exclusions
-        continue-on-error: true
-        shell: bash
-        run: sbt --server "checkCaptureCheckedExclusions"
-
       - name: Check inline by-name parameters in capture-checked sources
         id: inline
         continue-on-error: true
@@ -268,6 +288,12 @@ jobs:
         continue-on-error: true
         shell: bash
         run: sbt --server "checkCompileFixtures"
+
+      - name: Check the shell scripts
+        id: scripts
+        continue-on-error: true
+        shell: bash
+        run: sbt --server "checkScripts"
 
       - name: Check the analysis steps against project/Checks.scala
         id: workflow
@@ -284,9 +310,9 @@ jobs:
             "formatting=${{ steps.formatting.outcome }}" \
             "linting=${{ steps.linting.outcome }}" \
             "file headers=${{ steps.headers.outcome }}" \
-            "the capture-checked exclusion list=${{ steps.exclusions.outcome }}" \
             "inline by-name parameters in capture-checked sources=${{ steps.inline.outcome }}" \
             "the compile fixtures=${{ steps.fixtures.outcome }}" \
+            "the shell scripts=${{ steps.scripts.outcome }}" \
             "the analysis steps against project/Checks.scala=${{ steps.workflow.outcome }}"
 
   snapshot:

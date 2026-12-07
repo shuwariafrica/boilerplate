@@ -28,8 +28,11 @@ import cats.effect.kernel.Resource
 import boilerplate.NativeBuffer
 import boilerplate.Secret
 import boilerplate.Slice
+import boilerplate.StopFlag
 import boilerplate.Write
 
+// Not in the shared sources: Native's NativeBuffer.scoped and StopFlag.scoped are other top-level `scoped`s
+// in this package, and the compiler admits same-named top-level definitions only from one file (E161).
 extension (secret: Secret.type)
   /** A resource filling a secret of `size` bytes through `init` and destroying it on release - on
     * success, typed error, and cancellation alike.
@@ -44,3 +47,10 @@ extension (buffer: NativeBuffer.type)
     */
   def scoped(length: Int, alignment: Int): EffResource[Nothing, NativeBuffer] =
     Resource.make(IO(NativeBuffer.allocate(length, alignment)))(b => IO(b.free()))
+
+extension (flag: StopFlag.type)
+  /** A resource holding a [[boilerplate.StopFlag StopFlag]], freed on release - on success, typed
+    * error, and cancellation alike. Acquire it before the C context that polls it, so the context
+    * is released first.
+    */
+  def scoped: EffResource[Nothing, StopFlag] = Resource.make(IO(StopFlag()))(f => IO(f.free()))
