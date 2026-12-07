@@ -81,7 +81,6 @@ object UTF8:
     */
   opaque type Pending = Int
 
-  /** Provides the empty [[Pending]]. */
   object Pending:
     /** Nothing held: where a stream starts. */
     val empty: Pending = 0

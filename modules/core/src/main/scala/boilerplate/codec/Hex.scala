@@ -27,7 +27,7 @@ import boilerplate.Read
 import boilerplate.Slice
 
 /** RFC 4648 section 8 base16. `encode` emits lower case - the canonical form for digests and
-  * fingerprints. `decode` accepts BOTH cases (transcribed hex arrives in either), so it is
+  * fingerprints. `decode` accepts both cases (transcribed hex arrives in either), so it is
   * deliberately not canonical-strict: one octet string has mixed-case spellings, and anything keyed
   * on hex text must key on the decoded bytes instead. An odd length or a non-hex character is
   * [[Malformed]].

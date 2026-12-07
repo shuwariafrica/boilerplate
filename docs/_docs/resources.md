@@ -1,0 +1,156 @@
+---
+title: Resources, wiring, retry and pools
+---
+
+# Resources, wiring, retry and pools
+
+`boilerplate-effect`, on every platform.
+
+## EffResource
+
+`EffResource[E, A]` is a `cats.effect.Resource[IO, A]` whose acquisition fails with `E`. Resources composed in sequence
+fail with the union of their channels, as `Eff` steps do.
+
+```scala
+import boilerplate.TypedError
+import boilerplate.effect.*
+
+final case class ConfigError(detail: String) extends TypedError(detail, None)
+final case class DbError(detail: String) extends TypedError(detail, None)
+
+val config: EffResource[ConfigError, Config] = EffResource.eval(loadConfig)
+val database: EffResource[DbError, Db] = EffResource.make(connect)(closeDb)
+
+val app: EffResource[ConfigError | DbError, (Config, Db)] =
+  for
+    c  <- config
+    db <- database
+  yield (c, db)
+
+val rowCount: Eff[ConfigError | DbError, Int] = app.use((_, db) => count(db))
+```
+
+- A finaliser runs after success, a typed failure and cancellation alike. Release has no typed channel: whatever it
+  raises is a defect.
+- `use(f)` gives `f`'s channel joined with the acquisition's. The value is alive only until release, and nothing stops
+  `f` returning it; a payload that release erases is lent through a continuation instead
+  ([Views across an effect](effect.md#views-across-an-effect)).
+- `make`, `makeFull`, `eval`, `pure` and `unit` construct; `use`, `use_` and `surround` run; `map`, `flatMap`,
+  `evalMap`, `evalTap`, `both` and `onFinalize` compose. `absolve` gives the `Resource[IO, A]`, and a
+  `Resource[IO, A]` is accepted wherever an `EffResource` is expected.
+
+## Wiring services: `Provider`
+
+A `Provider` is a recipe for one service: the `EffResource` that builds it, from the services it depends on.
+`Provider.wire[Target]` assembles a set of them, at compile time, into the resource that builds `Target`.
+
+```scala
+val configProvider = Provider(config)
+val databaseProvider = Provider((c: Config) => EffResource.make(connectTo(c))(closeDb))
+val cacheProvider = Provider((c: Config) => EffResource.make(openCache(c))(closeCache))
+val serverProvider = Provider((db: Db, cache: Cache) => EffResource.make(startServer(db, cache))(stopServer))
+
+val server: EffResource[ConfigError | DbError, Server] =
+  Provider.wire[Server](serverProvider, databaseProvider, cacheProvider, configProvider)
+```
+
+- A dependency is matched to the provider whose output is exactly its type; argument order does not matter.
+- Each service is built once however many others need it - `Config` above is built once for both `Db` and `Cache` -
+  and finalisers run in reverse order of construction.
+- The result's channel is the union of the providers' channels.
+- `Provider.apply` takes a resource with no dependencies or a function of up to eight.
+- The expansion is the nested `EffResource` composition, with no registry and no look-up at run time.
+
+The set must be exact. Every way it can be wrong is a compile error, and they are reported together:
+
+```text
+Provider.wire[Server] failed:
+  - missing: no provider for Config
+      required by: Db (argument 2), Cache (argument 3)
+      note: argument 4 provides PgConfig <: Config; ascribe it to Provider[?, ?, Config] to supply it
+  - unused: argument 4 (provides PgConfig) is not reachable from Server - remove it
+  - unused: argument 5 (provides Metrics) is not reachable from Server - remove it
+```
+
+A service provided twice, a provider whose dependencies are not concrete types, and a cycle (reported alone, with its
+path) are refused the same way. A provider publishes its service at a wider type by ascription:
+`Provider[?, ?, Config]`.
+
+## Retry
+
+`RetryPolicy` describes how attempts are paced and bounded, and nothing about which errors to retry, so one policy
+serves effects of any channel. `Eff.retry` and `EffResource.retry` interpret it.
+
+```scala
+import scala.concurrent.duration.*
+
+val policy: RetryPolicy = RetryPolicy.fullJitter(100.millis).withMaxAttempts(5).withMaxDelay(2.seconds)
+
+val connected: Eff[DbError, Db] = Eff.retry(connect, policy)
+val transient: Eff[DbError, Db] = Eff.retry(connect, policy, (e: DbError) => e.detail != "bad password")
+val reconnecting: EffResource[DbError, Db] = EffResource.retry(database, policy)
+val supervised: Eff[DbError, Unit] =
+  Eff.retry(worker, RetryPolicy.exponential(1.second).withMaxAttempts(5).withResetAfter(10.minutes))
+```
+
+| Backoff                         | Delay before retry `n`                                            |
+|---------------------------------|-------------------------------------------------------------------|
+| `constant(d)`                   | `d`                                                               |
+| `exponential(d[, factor])`      | `d * factor^(n-1)`, factor 2 by default                           |
+| `fullJitter(d[, factor])`       | Uniform in `[0, d * factor^(n-1)]`, factor 2 by default           |
+| `decorrelated(d[, factor])`     | Uniform between `d` and the previous delay times `factor`, 3 by default; bound it with `withMaxDelay` |
+
+- `withMaxAttempts(n)` counts every execution, the first included. With neither it nor `withMaxCumulativeDelay`,
+  retrying never stops.
+- `withMaxDelay(d)` caps each delay; `withMaxCumulativeDelay(d)` caps the total time slept, and retrying stops rather
+  than sleep past it.
+- `withResetAfter(d)` starts the schedule over - first delay, fresh bounds - after an attempt that ran at least `d`
+  before failing, so a long-running worker restarts after each healthy run while a crash loop still backs off and
+  stops.
+- A third argument `retryOn: E => Boolean` chooses which typed errors to retry; another, `onRetry`, is told the
+  attempt number, the error and the delay before each sleep.
+- A defect is never retried. An infallible effect, a `UEff` or a bare `IO`, runs once.
+- Jitter is spread for load, not secrecy: each run of the effect draws a fresh, non-cryptographic sequence.
+- `EffResource.retry` retries acquisition alone. A failed attempt has released what it had acquired, the next attempt
+  acquires the whole composed resource again, and the code using the resource never runs twice. Retry an inner
+  resource before composing to repeat that stage alone.
+
+## Pool
+
+`Pool[E, A]` is a bounded pool of values built by an `EffResource[E, A]`. A lease is itself a resource: it holds an
+entry for its scope and returns it on release.
+
+```scala
+import scala.concurrent.duration.*
+
+val pool: EffResource[Nothing, Pool[DbError, Db]] =
+  Pool(database, Pool.Config(8).withIdleTimeout(30.seconds))
+
+val leased: Eff[DbError | Pool.Exhausted, Int] =
+  pool.use(p => p.lease.use(db => count(db)))
+
+val resetting: EffResource[Nothing, Pool[DbError, Db]] =
+  Pool(
+    database,
+    Pool.Config(4).withExhaustion(Pool.Exhaustion.Wait(5.seconds)),
+    Pool.Hooks.reset(db => rollback(db))
+  )
+```
+
+- A lease fails with the factory's own error or with `Pool.Exhausted`, and nothing else. Under `Exhaustion.Fail`, the
+  default, an exhausted pool raises at once; under `Exhaustion.Wait(deadline)` the lease waits and raises at the
+  deadline.
+- An entry returns on release after success, a typed failure and cancellation alike. A typed failure during use does
+  not mark the entry broken; `p.invalidate(entry)` does, and the entry is destroyed when its lease releases it.
+- The pool runs no background fibre and no timer. An idle entry past its idle timeout, or one its health check
+  refuses, is destroyed when a lease next reaches for it, and no such entry is ever lent.
+- `Pool.Hooks.healthy(f)` checks an idle entry before lending it. `Pool.Hooks.reset(f)` runs as an entry comes back,
+  before any waiting lease can receive it, so a statement's read transaction ends while the entry sits idle. `false`
+  from either destroys the entry; a reset that raises destroys it, and the defect propagates from the releasing lease.
+  `withHealthy` and `withReset` add the other hook.
+- When the pool's own scope ends, idle entries are destroyed, and each lent entry is destroyed when its lease releases
+  it. A lease from a closed pool raises `IllegalStateException`.
+- The pooled type is a reference type (`A <: AnyRef`), since entries are tracked by identity; an opaque handle over a
+  reference declares `<: AnyRef` to be poolable.
+- `Pool.Config(capacity).withObserver(f)` reports each `Pool.Event`, and `Pool.stats(p)` counts idle, lent and waiting.
+- Retrying entry creation is `EffResource.retry` on the factory; the pool has no retry setting of its own.

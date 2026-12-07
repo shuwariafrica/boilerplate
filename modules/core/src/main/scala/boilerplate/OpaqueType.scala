@@ -32,12 +32,12 @@ import scala.annotation.publicInBinary
   *
   * ==Construction==
   *
-  * [[of]] validates and returns `Either`. [[apply]] is for input that cannot fail at run time: a
-  * literal, validated at compile time. `wrap` constructs with no check and is the companion
-  * author's alone. A companion whose author offers a throwing door for trusted input extends
-  * [[OpaqueType$.Unsafe Unsafe]], which adds `ofUnsafe`; test sources reach the same door on any
-  * companion through `boilerplate.testkit.fixtures`. A module that needs construction with no
-  * validation exposes its own narrow delegate:
+  * [[of]] validates and returns `Either`. [[apply]] takes a literal and checks it at compile time.
+  * `wrap` constructs with no check and is the companion author's alone. A companion whose author
+  * offers a throwing door for trusted input extends [[OpaqueType$.Unsafe Unsafe]], which adds
+  * `ofUnsafe`; test sources reach the same door on any companion through
+  * `boilerplate.testkit.fixtures`. A module that needs construction with no validation exposes its
+  * own narrow delegate:
   *
   * {{{
   * object SignalNumber extends OpaqueType[SignalNumber, Int], OpaqueType.Eq[SignalNumber]:
@@ -48,11 +48,13 @@ import scala.annotation.publicInBinary
   * ==A companion==
   *
   * It defines `Error`, `wrap`, `value`, `validate` and `apply`. `validate` is a plain
-  * `protected def`, so its body is compiled once, in the companion, and each door calls it. It
-  * returns the representation to wrap: a normalising type returns its canonical form, which every
-  * door then produces. A type whose validation cannot fail sets `Error` to `Nothing`. Equality is
-  * opt-in through [[OpaqueType$.Eq Eq]], so a secret type omits it and `==` on it does not compile;
-  * a text codec is opt-in through [[OpaqueType$.Codec Codec]].
+  * `protected def`, so its body is compiled once, in the companion; [[of]], `ofUnsafe` and the
+  * codec call it, and it returns the representation to wrap, its canonical form for a normalising
+  * type. `apply` calls `wrap` and checks only what an `inline if` decides about a constant, so a
+  * normalising type's literal is wrapped as written. A type whose validation cannot fail sets
+  * `Error` to `Nothing`. Equality is opt-in through [[OpaqueType$.Eq Eq]]: a secret type omits it,
+  * and under `strictEquality` `==` on it does not compile. A text codec is opt-in through
+  * [[OpaqueType$.Codec Codec]].
   *
   * {{{
   * sealed abstract class UserIdError(message: String) extends TypedError(message, None)
@@ -96,8 +98,8 @@ import scala.annotation.publicInBinary
   *     // Error, wrap, value, validate and apply, as any companion defines them
   * }}}
   *
-  * The nested companions take no [[OpaqueType$.Eq Eq]], which no consumer would find there.
-  * `Distance[Metres]` compared with `Distance[Feet]` does not compile.
+  * The nested companions take no [[OpaqueType$.Eq Eq]], which no consumer would find there. Under
+  * `strictEquality`, `Distance[Metres]` compared with `Distance[Feet]` does not compile.
   */
 transparent trait OpaqueType[A, Repr]:
 
@@ -134,8 +136,8 @@ transparent trait OpaqueType[A, Repr]:
       case Right(v) => Right(wrap(v): A)
       case Left(e)  => Left(e)
 
-  /** Construction from input that cannot fail at run time. A literal is checked at compile time
-    * with `inline if` and `compiletime.error`, and other input goes to [[of]]:
+  /** Construction from a literal, checked at compile time with `inline if` and `compiletime.error`;
+    * input known only at run time goes through [[of]]:
     * {{{
     * inline def apply(inline repr: Int): PositiveInt =
     *   inline if repr <= 0 then compiletime.error("must be positive") else wrap(repr)

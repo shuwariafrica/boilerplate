@@ -69,11 +69,13 @@ object BoilerplateBuild extends AutoPlugin:
     "-Werror"
   )
 
+  // Scaladoc's site root defaults to ./docs, which holds the documentation site's pages; a module's API
+  // takes a site root that does not exist, so its -javadoc jar carries that module's API alone.
   private def compilerSettings = List(
     Compile / compile / scalacOptions ++= compilerOptions,
     Test / compile / scalacOptions ++= compilerOptions,
-    Compile / doc / scalacOptions := Nil,
-    Test / doc / scalacOptions := Nil
+    Compile / doc / scalacOptions := List("-siteroot", (target.value / "no-site").getAbsolutePath),
+    Test / doc / scalacOptions := List("-siteroot", (target.value / "no-site").getAbsolutePath)
   )
 
   // Main sources take a config of their own, which refuses Predef's by-name checks. Test extends Compile,

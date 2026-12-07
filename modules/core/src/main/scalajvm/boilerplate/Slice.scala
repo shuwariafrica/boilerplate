@@ -28,16 +28,15 @@ import scala.compiletime.erasedValue
 import scala.compiletime.error
 import scala.language.experimental.captureChecking
 
-/** A bounds-checked view over bytes someone else owns - the ecosystem's one byte-slice vocabulary.
-  * A `Slice` never owns, frees or outlives its memory: it is valid while the owner keeps that
-  * memory alive.
+/** A bounds-checked view over bytes someone else owns. A `Slice` never owns, frees or outlives its
+  * memory: it is valid while the owner keeps that memory alive.
   *
   * `P` is the permission the view grants. Every view reads; a `Slice[Write]` also writes in place,
   * and is a `Slice[Read]` by subtyping, so a reader accepts either. Re-slicing keeps the
   * permission. Its operations are the extensions in [[Slice$ Slice]].
   *
-  * `==` between views does not compile: compare content with `contentEquals`, or with
-  * `constantTimeEquals` where timing must not reveal the bytes.
+  * Under `strictEquality`, `==` between views does not compile: compare content with
+  * `contentEquals`, or with `constantTimeEquals` where timing must not reveal the bytes.
   *
   * `unsafeArray` and `unsafeOffset` hand the viewed range to an API that takes an array range, such
   * as a JDK digest or cipher. They are outside the permission: a write through them is not refused,
@@ -45,7 +44,6 @@ import scala.language.experimental.captureChecking
   */
 final class Slice[+P <: Read] private (val unsafeArray: Array[Byte], val unsafeOffset: Int, val length: Int)
 
-/** Provides the constructors and the operations of [[boilerplate.Slice Slice]]. */
 object Slice:
   /** A writable view over the whole array. An empty array gives [[empty]]. */
   def of(array: Array[Byte]): Slice[Write] =

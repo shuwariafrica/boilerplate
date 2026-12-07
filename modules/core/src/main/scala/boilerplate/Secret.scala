@@ -25,14 +25,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.annotation.tailrec
 import scala.language.experimental.captureChecking
 
-/** An OWNING carrier for secret bytes, responsible for erasing them. Where [[Slice]] borrows a
+/** An owning carrier for secret bytes, responsible for erasing them. Where [[Slice]] borrows a
   * region someone else keeps alive, a `Secret` allocates its own and is the thing that wipes it.
   *
   * The bytes are reachable only inside a scoped view: there is no accessor, no copy-out, and no
   * rendering of the contents. `toString` reports the length alone, `hashCode` is constant so a
   * secret cannot seed a hash oracle, and equality is constant-time over the contents. A destroyed
   * secret is equal only to itself: erased bytes are an implementation artifact, not a value.
-  * Equality participates in the read guard on BOTH carriers - the destroyed-state check is atomic
+  * Equality participates in the read guard on both carriers - the destroyed-state check is atomic
   * with the byte comparison, and a concurrent [[Secret$.destroy destroy]] raises "secret is in use"
   * exactly as it does against a scoped read.
   *
@@ -50,7 +50,7 @@ final class Secret private (private val bytes: Array[Byte]) derives CanEqual:
 
   override def hashCode: Int = 0
 
-  // Holding the read guard on BOTH carriers makes the destroyed-check atomic with the byte read
+  // Holding the read guard on both carriers makes the destroyed-check atomic with the byte read
   // and gives a concurrent `destroy` the same in-use protection as `use`; the identity test first
   // keeps a destroyed secret reflexively equal.
   override def equals(that: Any): Boolean = that match
@@ -68,9 +68,6 @@ final class Secret private (private val bytes: Array[Byte]) derives CanEqual:
     case _ => false
 end Secret
 
-/** Provides the constructor and the scoped-read, erase, and lifecycle extensions for
-  * [[boilerplate.Secret Secret]].
-  */
 object Secret:
   private val Idle: Int = 0
   private val Destroyed: Int = Int.MinValue

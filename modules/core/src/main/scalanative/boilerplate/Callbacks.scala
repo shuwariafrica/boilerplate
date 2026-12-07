@@ -51,7 +51,6 @@ object Callbacks:
     */
   opaque type Token = Long
 
-  /** Provides the door from C's `void*` to a [[Token]]. */
   object Token:
     /** The token a C callback received as its user data; NULL gives a token that names nothing. */
     def of(data: CVoidPtr | Null): Token = data.fold(0L)(_.toLong)
@@ -151,7 +150,6 @@ object Callbacks:
   end Confined
   // scalafix:on DisableSyntax.var, DisableSyntax.while
 
-  /** Provides the constructor for [[Callbacks.Confined Confined]]. */
   object Confined:
     private val Initial = 64
 
@@ -238,7 +236,6 @@ object Callbacks:
   end Shared
   // scalafix:on DisableSyntax.var
 
-  /** Provides the constructor for [[Callbacks.Shared Shared]]. */
   object Shared:
     private inline val Small = 64
     private inline val Large = 4092
@@ -270,8 +267,8 @@ object Callbacks:
       if k < d.length then
         val c = d(k)
         val o = offsetOf(i)
-        if o < c.length() then c.get(o).fold[AnyRef | Null](null)(e => if e.generation == generationOf(t) then e.value else null) // scalafix:ok DisableSyntax.null
-        else null // scalafix:ok DisableSyntax.null
+        if o < c.length() then c.get(o).fold[AnyRef | Null](null)(e => if e.generation == generationOf(t) then e.value else null)
+        else null
       else null // scalafix:ok DisableSyntax.null
 
     /** An empty registry of 64 slots. */

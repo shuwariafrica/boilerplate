@@ -51,7 +51,6 @@ import scala.scalanative.unsafe.name
   */
 final class StopFlag private (private val backing: Array[Byte], private val offset: Int)
 
-/** Provides the constructor, the polls and the operations of [[boilerplate.StopFlag StopFlag]]. */
 object StopFlag:
   // C holds the flag's address where the collector cannot see it, so each array is rooted here from
   // creation until free. A concurrent set, so `@sharable` tells -Ycheck-reentrant the sharing is meant.
@@ -76,7 +75,6 @@ object StopFlag:
   @implicitNotFound("A stop flag's poll answers only as C's bool (CBool) or int (CInt), the types its C polls return")
   final class Poll[R] private (private[StopFlag] val function: CFuncPtr1[CVoidPtr, R])
 
-  /** Provides the bundled polls. */
   object Poll:
     given bool: Poll[CBool] = new Poll(Bundled.pollBoolAddress())
     given int: Poll[CInt] = new Poll(Bundled.pollIntAddress())

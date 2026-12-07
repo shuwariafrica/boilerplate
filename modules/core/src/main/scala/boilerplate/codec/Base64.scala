@@ -26,7 +26,7 @@ import scala.language.experimental.captureChecking
 import boilerplate.Read
 import boilerplate.Slice
 
-/** RFC 4648 section 4 base64, PADDED - the alphabet of PEM, MIME, and HTTP Basic credentials.
+/** RFC 4648 section 4 base64, padded - the alphabet of PEM, MIME, and HTTP Basic credentials.
   * `decode` admits only the one canonical encoding of an octet string: a length that is not a
   * multiple of four, more than two padding characters, any non-alphabet character, or a short final
   * group whose unused low bits are set is [[Malformed]].
@@ -36,7 +36,7 @@ object Base64:
   def encode(bytes: Array[Byte]): String = encode(Slice.of(bytes))
   def decode(text: String): Either[Malformed, Array[Byte]] = Base64Core.decode(text, Base64Core.stdInverse, padded = true)
 
-/** RFC 4648 section 5 base64url, UNPADDED - the JOSE and web-token alphabet. `decode` admits only
+/** RFC 4648 section 5 base64url, unpadded - the JOSE and web-token alphabet. `decode` admits only
   * the one canonical encoding of an octet string: padding, `+`, `/`, any non-alphabet character, an
   * impossible length (4k+1), or a short final group whose unused low bits are set is [[Malformed]].
   */

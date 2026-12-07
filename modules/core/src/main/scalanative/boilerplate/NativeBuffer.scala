@@ -61,7 +61,6 @@ final class NativeBuffer private (
   // between a use's liveness check and its view.
   private val state = new AtomicInteger(0)
 
-/** Provides the constructor and the operations of [[boilerplate.NativeBuffer NativeBuffer]]. */
 object NativeBuffer:
   // C may hold a buffer's address where the collector cannot see it, so each array is rooted here from
   // allocate until free. A concurrent set, so `@sharable` tells -Ycheck-reentrant the sharing is meant.

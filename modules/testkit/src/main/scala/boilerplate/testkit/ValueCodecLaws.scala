@@ -41,7 +41,7 @@ trait ValueCodecLaws:
   self: ScalaCheckSuite =>
 
   /** Registers the round-trip and canonical-encode laws: `decode(encode(a)) == Right(a)` and one
-    * wire text per value. The generator must produce CANONICAL values - for a normalising type that
+    * wire text per value. The generator must produce canonical values - for a normalising type that
     * means values as its companion constructs them, which an `Arbitrary` mapped through the
     * companion's doors (`of`, or `ofUnsafe` from [[boilerplate.testkit.fixtures$ fixtures]]) yields
     * by construction.

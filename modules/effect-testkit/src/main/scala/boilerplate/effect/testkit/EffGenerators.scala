@@ -25,9 +25,13 @@ import org.scalacheck.Arbitrary
 
 import boilerplate.effect.Eff
 
+/** ScalaCheck's `Arbitrary` for [[boilerplate.effect.Eff Eff]], generated from an
+  * `IO[Either[E, A]]`: each `Left` becomes the effect's typed failure.
+  */
 trait EffGenerators:
 
   given arbitraryEff: [E <: Throwable, A] => (arbIO: Arbitrary[IO[Either[E, A]]]) => Arbitrary[Eff[E, A]] =
     Arbitrary(arbIO.arbitrary.map(Eff.lift(_)))
 
+/** The generators, for `import boilerplate.effect.testkit.EffGenerators.given`. */
 object EffGenerators extends EffGenerators

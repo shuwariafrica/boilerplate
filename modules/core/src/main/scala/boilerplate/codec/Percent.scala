@@ -26,9 +26,9 @@ import boilerplate.Slice
 
 /** RFC 3986 percent-encoding over UTF-8 text. `encode` takes the keep-set as a predicate - each
   * wire component keeps different characters (a URI segment, a query value, a form field) - with
-  * [[keepUnreserved]] as the baseline. [[decode]] is the strict discipline of URI components;
-  * [[decodeLenient]] is total, the form-parsing discipline. Raw non-ASCII text in the input of
-  * either decode is read as UTF-8, as real-world request targets carry it.
+  * [[keepUnreserved]] as the baseline. [[decode]] is strict, for URI components; [[decodeLenient]]
+  * never fails. Neither reads `+` as a space, which form decoding needs. Raw non-ASCII text in the
+  * input of either decode is read as UTF-8, as real-world request targets carry it.
   *
   * An unpaired surrogate is not text that UTF-8 can carry: [[decode]] refuses it, and [[encode]]
   * and [[decodeLenient]] take it as U+FFFD, as the URL Standard does.
@@ -79,9 +79,9 @@ object Percent:
   def decode(value: String): Either[Malformed, String] =
     run(value, lenient = false)
 
-  /** Decodes percent-escapes into UTF-8 text totally - the form-parsing discipline: an invalid
-    * escape passes through literally, each maximal ill-formed subpart of the bytes becomes U+FFFD
-    * (as `UTF8.decodeLenient` gives it), and so does an unpaired surrogate. Reach for [[decode]]
+  /** Decodes percent-escapes into UTF-8 text and never fails: an invalid escape passes through
+    * literally, each maximal ill-formed subpart of the bytes becomes U+FFFD (as
+    * `UTF8.decodeLenient` gives it), and so does an unpaired surrogate. Reach for [[decode]]
     * wherever the input claims to be a well-formed URI component.
     */
   def decodeLenient(value: String): String =

@@ -22,7 +22,7 @@ package boilerplate.codec
 
 /** Canonical plain-decimal wire text for `BigDecimal` - the money-class rendering seam.
   *
-  * `render` emits the ONE plain form of a value: trailing zeros stripped, never scientific
+  * `render` emits the one plain form of a value: trailing zeros stripped, never scientific
   * notation, negative zero normalised to `0`. `BigDecimal.toString` alone is not wire-safe -
   * `stripTrailingZeros` leaves negative scales that render scientifically (`250` becomes `2.5E+2`),
   * which a plain-decimal parser then refuses.

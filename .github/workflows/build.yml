@@ -4,13 +4,9 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [main]
-    paths-ignore:
-      - "**.md"
   push:
     branches: [main]
     tags: [v*]
-    paths-ignore:
-      - "**.md"
 
 # Superseded runs are cancelled on PR branches only: cancelling a superseded `main` run skips that
 # commit's snapshot publish (`publish` needs the cancelled jobs), and a cancelled tag run is a
@@ -18,6 +14,10 @@ on:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
+
+# Each job that writes widens this itself.
+permissions:
+  contents: read
 
 env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -40,6 +40,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Java ${{ matrix.java }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -86,6 +87,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node.js ${{ matrix.node }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -160,6 +162,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Java ${{ env.JDK_RELEASE }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -216,8 +219,10 @@ jobs:
       - name: Stage Native Artefacts
         if: startsWith(github.ref, 'refs/tags/v') && matrix.gc == ''
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          if [ "${{ matrix.target }}" = "linux-x86_64" ]; then
+          if [[ "${TARGET}" == linux-x86_64 ]]; then
             sbt --server "boilerplate-aggregateNative/publish"   # unclassified native libs + linux-x86_64 classifier
           else
             sbt --server "boilerplate-native/publish"            # this platform's classifier only
@@ -241,6 +246,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Java ${{ env.JDK_CURRENT }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -315,6 +321,59 @@ jobs:
             "the shell scripts=${{ steps.scripts.outcome }}" \
             "the analysis steps against project/Checks.scala=${{ steps.workflow.outcome }}"
 
+  site:
+    name: "site / assemble"
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Java ${{ env.JDK_RELEASE }}
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JDK_RELEASE }}
+          check-latest: true
+
+      - name: Set up sbt
+        uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
+
+      - name: Set up Coursier cache
+        uses: coursier/cache-action@ee0650f98295f27a505e4bfd284c9bfaa913a465 # v9.0.1
+
+      - name: Build Documentation Site
+        id: build-site
+        run: sbt --server "docs/generateSite"
+
+      - name: Verify Documentation Site
+        shell: bash
+        env:
+          SITE_DIR: ${{ steps.build-site.outputs.site_dir }}
+        run: |
+          test -s "${SITE_DIR}/index.html" || { echo "::error::the site build produced no index.html"; exit 1; }
+          test -s "${SITE_DIR}/docs/index.html" || { echo "::error::the site build produced no pages"; exit 1; }
+
+      - name: Upload Pages Artefact
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ steps.build-site.outputs.site_dir }}
+          # site.yml can deploy a release's site again while this lasts.
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 90 || 1 }}
+
+      - name: Upload Rendered README
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: readme
+          path: ${{ steps.build-site.outputs.readme_path }}
+          retention-days: 90
+          if-no-files-found: error
+
   snapshot:
     name: "publish / snapshot"
     needs:
@@ -330,6 +389,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Java ${{ env.JDK_RELEASE }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -359,16 +419,18 @@ jobs:
       - test_js
       - test_native
       - static_analysis
+      - site
     if: github.event_name != 'pull_request' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
-      contents: write
+      contents: write # the GitHub release
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Java ${{ env.JDK_RELEASE }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -393,8 +455,9 @@ jobs:
           merge-multiple: true
 
       - name: Verify Staging Populated
+        shell: bash
         run: |
-          if [[ -z "$(ls -A target/sona-staging 2>/dev/null)" ]]; then
+          if [[ ! -d target/sona-staging ]] || ! find target/sona-staging -mindepth 1 -print -quit | grep -q .; then
             echo "::error::no staged artefacts were collected"
             exit 1
           fi
@@ -408,6 +471,7 @@ jobs:
 
       # Sign the merged staging tree and checksum everything in for Central deployment.
       - name: Sign and Checksum Staged Artefacts
+        shell: bash
         run: |
           set -euo pipefail
           # Sign artefacts (never the checksums or signatures themselves).
@@ -416,8 +480,8 @@ jobs:
             -exec gpg --batch --yes --armor --detach-sign {} \;
           # Checksum every deployed file, including the freshly-created .asc.
           find target/sona-staging -type f \! -name '*.md5' \! -name '*.sha1' | while IFS= read -r f; do
-            md5sum "$f" | cut -d ' ' -f1 > "$f.md5"
-            sha1sum "$f" | cut -d ' ' -f1 > "$f.sha1"
+            md5sum "${f}" | cut -d ' ' -f1 > "${f}.md5"
+            sha1sum "${f}" | cut -d ' ' -f1 > "${f}.sha1"
           done
 
       # Single deployment: zip the merged, signed staging tree and upload-and-publish in one shot.
@@ -427,41 +491,47 @@ jobs:
           SONATYPE_USERNAME: ${{ secrets.OSS_PUBLISH_USER }}
           SONATYPE_PASSWORD: ${{ secrets.OSS_PUBLISH_USER_PASSPHRASE }}
 
-      # Mint an org release-bot token so the GitHub Release is created under the Shuwari Africa app
-      # identity (org-scoped provenance and permissions), not the ephemeral default GITHUB_TOKEN actor.
-      - name: Mint Release Bot Token
-        id: release-bot
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets.RELEASE_BOT_APP_ID }}
-          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
-
       - name: Create GitHub Release
+        shell: bash
         env:
-          GH_TOKEN: ${{ steps.release-bot.outputs.token }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          prerelease_flag=""
-          if [[ "${{ github.ref_name }}" == *-* ]]; then
-            prerelease_flag="--prerelease"
+          flags=(--repo "${GITHUB_REPOSITORY}" --title "${TAG}" --generate-notes --verify-tag)
+          if [[ "${TAG}" == *-* ]]; then
+            flags+=(--prerelease)
           fi
-          gh release create "${{ github.ref_name }}" \
-            --repo "${{ github.repository }}" \
-            --title "${{ github.ref_name }}" \
-            --generate-notes \
-            --verify-tag \
-            $prerelease_flag
+          gh release create "${TAG}" "${flags[@]}"
+
+  release_site:
+    name: "publish / site"
+    needs: release
+    # The most site.yml's jobs take.
+    permissions:
+      actions: read # the CI run and its artefacts
+      contents: read
+      pages: write # the deploy
+      id-token: write # the deploy's OIDC token
+    uses: ./.github/workflows/site.yml
+    with:
+      tag: ${{ github.ref_name }}
+      ci_run_id: ${{ github.run_id }}
+    secrets:
+      RELEASE_BOT_APP_ID: ${{ secrets.RELEASE_BOT_APP_ID }}
+      RELEASE_BOT_PRIVATE_KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   dependency-graph:
     name: dependency-graph
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
     permissions:
-      contents: write
+      contents: write # the dependency submission API
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Java ${{ env.JDK_CURRENT }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

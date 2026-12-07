@@ -41,7 +41,6 @@ import boilerplate.nullable.*
   */
 final class Span[A, +P <: Read] private (val unsafePtr: Ptr[A], val length: Int)
 
-/** Provides the constructors and the operations of [[boilerplate.Span Span]]. */
 object Span:
   /** A writable view over the whole array, which a view of one or more elements keeps reachable
     * while the view is.

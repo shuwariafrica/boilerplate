@@ -31,34 +31,22 @@ import cats.effect.kernel.Resource
 
 import boilerplate.ErrorTest
 
-/** Typed-error lifecycle-scoped resource, the [[boilerplate.effect.Eff Eff]] counterpart of
-  * `cats.effect.Resource`: the representation is exactly `Resource[IO, A]`, and `E <: Throwable` is
-  * the same compile-time phantom, carrying the error type an acquisition may fail with.
+/** A lifecycle-scoped resource whose acquisition fails with the typed error `E`, the
+  * [[boilerplate.effect.Eff Eff]] counterpart of `cats.effect.Resource`: the value is a
+  * `Resource[IO, A]`, and `E` exists only at compile time.
   *
-  * `Resource[IO, A]` is declared as a supertype, so a raw `cats.effect.Resource` flows into an
-  * `EffResource`-typed position by subtyping alone, and `absolve` is the explicit way back.
-  * Expressing the error in a covariant parameter of the resource type - rather than inside an
-  * invariant `F` - is what lets acquisition channels compose: sequencing resources that fail
-  * differently yields their precise union, exactly as [[boilerplate.effect.Eff Eff]] does, with no
-  * `mapK` and no cast.
+  * `Resource[IO, A]` is the lower bound of `EffResource[E, A]`, so it is a subtype: a
+  * `cats.effect.Resource` goes where an `EffResource` is expected, and `absolve` is the way back.
+  * `E` is a covariant parameter of the resource type rather than part of an invariant `F`, so
+  * sequencing resources that fail differently yields the union of their channels, as `Eff` does,
+  * with no `mapK` and no cast.
   *
-  * Release never carries a typed error. A finaliser runs on success, typed failure and cancellation
-  * alike, and has no channel of its own to fail into; anything it raises is a defect on `IO`'s
-  * channel.
-  *
-  * The surface mirrors the subset of `cats.effect.Resource` this ecosystem consumes and grows
-  * additively. Refer to [[boilerplate.effect.EffResource$ EffResource]] for constructors and
-  * combinators.
+  * Release carries no typed error. A finaliser runs on success, typed failure and cancellation
+  * alike, and anything it raises is a defect on `IO`'s channel.
   */
 opaque type EffResource[+E <: Throwable, +A] >: Resource[IO, A] = Resource[IO, A]
 
-/** Provides constructors, combinators, and type class instances for
-  * [[boilerplate.effect.EffResource EffResource]].
-  */
 object EffResource:
-  /** Partially applied alias enabling higher-kinded usage of
-    * [[boilerplate.effect.EffResource EffResource]].
-    */
   type Of[E <: Throwable] = [A] =>> EffResource[E, A]
 
   /** A resource with no finaliser, holding the result of `eff`. */
@@ -74,10 +62,8 @@ object EffResource:
   def makeFull[E <: Throwable, A](acquire: Poll[IO] => Eff[E, A])(release: A => Eff[Nothing, Unit]): EffResource[E, A] =
     Resource.makeFull[IO, A](poll => acquire(poll).absolve)(a => release(a).absolve)
 
-  /** A resource with no finaliser, holding `a`. */
   def pure[A](a: A): EffResource[Nothing, A] = Resource.pure(a)
 
-  /** Canonical resource holding unit, with no finaliser. */
   val unit: EffResource[Nothing, Unit] = Resource.unit
 
   extension [E <: Throwable, A](self: EffResource[E, A])
@@ -108,15 +94,14 @@ object EffResource:
     def onFinalize(fin: Eff[Nothing, Unit]): EffResource[E, A] =
       (self: Resource[IO, A]).onFinalize(fin.absolve)
 
-    /** Transforms the acquired value effectfully; the result acquires with either channel. */
+    /** Transforms the acquired value effectfully. */
     def evalMap[E2 <: Throwable, B](f: A => Eff[E2, B]): EffResource[E | E2, B] =
       (self: Resource[IO, A]).evalMap(a => f(a).absolve)
 
-    /** Observes the acquired value effectfully; the result acquires with either channel. */
+    /** Observes the acquired value effectfully, keeping it. */
     def evalTap[E2 <: Throwable, B](f: A => Eff[E2, B]): EffResource[E | E2, A] =
       (self: Resource[IO, A]).evalTap(a => f(a).absolve)
 
-    /** Maps the acquired value. */
     def map[B](f: A => B): EffResource[E, B] = (self: Resource[IO, A]).map(f)
 
     /** Sequences resources; the result acquires with either channel, and finalisers run in reverse
@@ -125,18 +110,17 @@ object EffResource:
     def flatMap[E2 <: Throwable, B](f: A => EffResource[E2, B]): EffResource[E | E2, B] =
       (self: Resource[IO, A]).flatMap(a => f(a))
 
-    /** Absorbs the typed error into `IO`. O(0) identity - an acquisition failure is already on
-      * `IO`'s channel.
+    /** Leaves the typed channel for `IO`: the identity, since an acquisition failure already runs
+      * there.
       */
     def absolve: Resource[IO, A] = self
   end extension
 
-  /** Retries ACQUISITION on typed failures, paced and bounded by `policy`; the final typed error
-    * propagates once the policy stops. Only acquisition is in scope - the client-pool shape: a
-    * failed attempt has already released whatever prefix it acquired, the next attempt re-acquires
-    * the WHOLE composed resource (place `retry` on an inner stage before composing to re-run that
-    * stage alone), the retried allocation is registered atomically once it succeeds, and the
-    * consumer of the resource is never re-run. A defect propagates without retrying.
+  /** Retries acquisition on typed failures, paced and bounded by `policy`; the last typed error
+    * propagates once the policy stops, and a defect propagates without a retry. A failed attempt
+    * has already released what it acquired, and the next attempt acquires the whole composed
+    * resource again: to retry one stage alone, place `retry` on it before composing. The consumer
+    * of the resource never runs twice.
     */
   def retry[E <: Throwable, A](resource: EffResource[E, A], policy: RetryPolicy)(using
     ErrorTest[E]
@@ -171,33 +155,24 @@ object EffResource:
   )(using ErrorTest[E]): EffResource[E, A] =
     retryAllocated(resource, policy, retryOn, onRetry)
 
-  /** Retries an infallible resource: an acquisition defect is never a typed error, so it propagates
-    * on the first attempt - zero retries, no delay.
+  /** Returns an infallible resource unchanged, as each infallible overload does: an acquisition
+    * defect is never a typed error, so it propagates on the first attempt.
     */
   def retry[A](resource: EffResource[Nothing, A], @unused policy: RetryPolicy): EffResource[Nothing, A] =
     resource
 
-  /** Retries an infallible resource: an acquisition defect is never a typed error, so it propagates
-    * on the first attempt - zero retries, no delay.
-    */
   def retry[A](
     resource: EffResource[Nothing, A],
     @unused policy: RetryPolicy,
     @unused retryOn: Nothing => Boolean
   ): EffResource[Nothing, A] = resource
 
-  /** Retries an infallible resource: an acquisition defect is never a typed error, so it propagates
-    * on the first attempt - zero retries, no delay, no observation.
-    */
   def retry[A](
     resource: EffResource[Nothing, A],
     @unused policy: RetryPolicy,
     @unused onRetry: (Int, Nothing, FiniteDuration) => IO[Unit]
   ): EffResource[Nothing, A] = resource
 
-  /** Retries an infallible resource: an acquisition defect is never a typed error, so it propagates
-    * on the first attempt - zero retries, no delay, no observation.
-    */
   def retry[A](
     resource: EffResource[Nothing, A],
     @unused policy: RetryPolicy,
@@ -220,10 +195,10 @@ object EffResource:
       poll(Eff.retry(allocation, policy, retryOn, onRetry).absolve)
     }
 
-  /** `Async` for `EffResource`, and by subtyping every capability it extends - `MonadCancel` above
-    * all, which is what a resource's callers summon. Sourced from `Resource`'s own instance: the
-    * phantom erases, so `Of[E]` IS `Resource[IO, *]`.
+  /** `Async` for `EffResource`, and with it every capability `Async` extends: `MonadCancel` above
+    * all, which a resource's callers summon.
     */
+  // Resource's own instance: the phantom erases, so `Of[E]` is `Resource[IO, *]`.
   given effResourceAsync: [E <: Throwable] => Async[Of[E]] =
     Resource.catsEffectAsyncForResource[IO].asInstanceOf[Async[Of[E]]] // scalafix:ok DisableSyntax.asInstanceOf
 end EffResource

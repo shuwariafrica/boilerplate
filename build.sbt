@@ -1,6 +1,7 @@
 scalaVersion := scala3
 organization := "africa.shuwari"
-description := "Collection of utilities and common patterns useful across Scala 3 projects."
+description := "Scala 3 building blocks for the JVM, Scala.js and Scala Native: validated opaque types, typed errors, " +
+  "byte views and secrets, wire codecs, C-binding support and a typed error channel over cats-effect."
 startYear := Some(2025)
 homepage := Some(uri("https://github.com/shuwariafrica/boilerplate"))
 semanticdbEnabled := true
@@ -142,6 +143,23 @@ val `boilerplate-callback-capacity` =
     .settings(libraryDependencies ++= testDependencies.value)
     .settings(publish / skip := true)
     .settings(nativeTestHeap := "3g")
+
+// The documentation site. Unidoc reads the JVM modules: Scaladoc takes one platform's classpath, and the JVM's is the
+// shared API.
+val docs =
+  project
+    .in(file("docs"))
+    .enablePlugins(DocsSite)
+    .settings(publish / skip := true)
+    .settings(
+      ScalaUnidoc / unidoc / unidocProjectFilter := inProjects(
+        boilerplate.jvm(scala3),
+        `boilerplate-effect`.jvm(scala3),
+        `boilerplate-fs2`.jvm(scala3),
+        `boilerplate-testkit`.jvm(scala3),
+        `boilerplate-effect-testkit`.jvm(scala3)
+      )
+    )
 
 val `boilerplate-aggregate` =
   projectMatrix

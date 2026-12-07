@@ -27,10 +27,9 @@ import scala.util.control.NoStackTrace
   * optional cause. Typed errors compare within a concept, by
   * [[boilerplate.TypedError$.related TypedError.related]].
   *
-  * A typed error is a value on an error channel, raised at most once and matched on, never thrown
-  * for a stack trace - so `NoStackTrace` is the shape, not an optimisation. The base is
-  * deliberately not sealed: a module declares its own root over it, and that root, not this class,
-  * is what exhaustivity checks against.
+  * A typed error is a value on an error channel, raised at most once and matched on, so it takes no
+  * stack trace. A module declares its own sealed root over this class, and exhaustivity checks
+  * against that root.
   *
   * A root is the outermost sealed class or case class below `TypedError`, else a final class or an
   * object. A concept rooted at a sealed trait gets a facet's behaviour: its members compare as
@@ -49,7 +48,6 @@ abstract class TypedError(message: String, cause: Option[Throwable])
     extends Exception(message, cause.orNull[Throwable | Null])
     with NoStackTrace
 
-/** The relational equality of typed errors, and the idempotent-wrap constructor. */
 object TypedError:
   /** Compares typed errors with `==` and `!=` within a concept, and refuses the comparisons below
     * at compile time.

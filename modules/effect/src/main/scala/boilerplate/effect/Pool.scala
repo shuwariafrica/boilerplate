@@ -42,8 +42,6 @@ import boilerplate.TypedError
   *
   * A pooled value is a reference: entries are tracked by identity, so an opaque handle type over a
   * reference declares `<: AnyRef` to be poolable.
-  *
-  * Refer to [[boilerplate.effect.Pool$ Pool]] for construction, leasing, and observation.
   */
 final class Pool[E <: Throwable, A <: AnyRef] private[effect] (
   private[effect] val config: Pool.Config,
@@ -53,7 +51,6 @@ final class Pool[E <: Throwable, A <: AnyRef] private[effect] (
   private[effect] val hooks: Pool.Hooks[A]
 )
 
-/** Provides construction, leasing, and observation for [[boilerplate.effect.Pool Pool]]. */
 object Pool:
   /** A lease found no entry free: raised at once under [[Exhaustion.Fail Fail]], at the deadline
     * under [[Exhaustion.Wait Wait]].
@@ -111,7 +108,6 @@ object Pool:
     */
   final case class Hooks[A](healthy: A => UEff[Boolean], reset: A => UEff[Boolean])
 
-  /** Provides the constructors and the refinements for [[boilerplate.effect.Pool.Hooks Hooks]]. */
   object Hooks:
     /** Checks nothing. */
     def none[A]: Hooks[A] = Hooks(_ => Eff.succeed(true), _ => Eff.succeed(true))
@@ -135,7 +131,6 @@ object Pool:
   /** A pool's settings; build with `Config(capacity)` and refine through the `with` methods. */
   final case class Config private (capacity: Int, exhaustion: Exhaustion, idleTimeout: Option[FiniteDuration], observer: Event => IO[Unit])
 
-  /** Provides the constructor and the refinements for [[boilerplate.effect.Pool.Config Config]]. */
   object Config:
     /** A pool of `capacity` entries that fails rather than waits, keeps idle entries indefinitely,
       * and observes nothing. A non-positive `capacity` is a programmer error and raises.

@@ -27,8 +27,6 @@ import scala.language.experimental.captureChecking
   * Construction sets the version and variant bits and nothing else - the remaining bits are the
   * caller's, from the caller's own generator and clock. No randomness and no clock live here, so a
   * caller chooses its own source and this type stays pure.
-  *
-  * Refer to [[boilerplate.UUID$ UUID]] for the constructors, the text form, and the instances.
   */
 final class UUID private (private val hi: Long, private val lo: Long) derives CanEqual:
   override def equals(that: Any): Boolean = that match
@@ -39,7 +37,6 @@ final class UUID private (private val hi: Long, private val lo: Long) derives Ca
 
   override def toString: String = UUID.render(this)
 
-/** Provides the constructors, the text form, and the instances for [[boilerplate.UUID UUID]]. */
 object UUID:
   /** All 128 bits zero - RFC 9562's "no such value here" sentinel. */
   val nil: UUID = new UUID(0L, 0L)

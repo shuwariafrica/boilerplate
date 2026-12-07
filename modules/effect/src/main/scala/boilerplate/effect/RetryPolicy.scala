@@ -28,14 +28,14 @@ import boilerplate.Check
 /** Declarative retry pacing, interpreted by the policy-driven
   * [[boilerplate.effect.Eff$ Eff]]`.retry` overloads.
   *
-  * A policy describes only HOW attempts are paced and bounded; WHICH typed errors are worth
+  * A policy describes only how attempts are paced and bounded; which typed errors are worth
   * retrying is supplied at the interpretation site, so one policy value is shareable across
   * differently-typed effects. All bounds are optional and independent:
-  *   - `maxAttempts` bounds TOTAL executions, the first included; `n <= 1` means a single run.
+  *   - `maxAttempts` bounds total executions, the first included; `n <= 1` means a single run.
   *     `None` retries indefinitely - bound at least one of attempts or cumulative delay unless
   *     unbounded retrying is intended.
   *   - `maxDelay` caps each individual delay after the backoff computes it.
-  *   - `maxCumulativeDelay` budgets total time SPENT SLEEPING (not wall-clock time of the attempts
+  *   - `maxCumulativeDelay` budgets total time spent sleeping (not wall-clock time of the attempts
   *     themselves): retrying stops - the error propagates - rather than sleep beyond the budget.
   *   - `resetAfter` starts the schedule over after an attempt that ran at least that long before
   *     failing - attempt 1, the first delay, a fresh budget - so a long-running worker is restarted
@@ -54,9 +54,8 @@ final case class RetryPolicy(
 
 object RetryPolicy:
 
-  /** Delay strategy for the retry following attempt `n` (1-based). Jitter is not an orthogonal flag
-    * because decorrelated jitter replaces the exponential series rather than decorating it; each
-    * case is therefore a complete strategy and no invalid combination is representable.
+  /** The delay before the retry that follows attempt `n` (1-based). Each case is a whole strategy,
+    * jitter included.
     */
   enum Backoff derives CanEqual:
     /** The same delay before every retry. */
