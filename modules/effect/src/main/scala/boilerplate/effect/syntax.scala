@@ -68,8 +68,8 @@ extension [A](resource: Resource[IO, A])
     */
   def eff: EffResource[Nothing, A] = resource
 
-// Every combinator whose name a cats or cats-effect syntax conversion ALSO provides, re-declared at
-// package level and delegating to the companion, which carries its documentation. Selection of `e.m`
+// Every combinator whose name a cats or cats-effect syntax conversion also provides, re-declared at
+// package level and delegating to the companion. Selection of `e.m`
 // falls back to an implicit conversion only when no extension applies, at every scope level, and an
 // imported conversion is lexical while the companion's extensions are only in implicit scope - so
 // without a lexical twin `import cats.syntax.all.*` or `import cats.effect.syntax.all.*` captures
@@ -139,6 +139,9 @@ extension [E <: Throwable, A](self: Eff[E, A])
 
   def guarantee[E2 <: Throwable](fin: Eff[E2, Unit]): Eff[E | E2, A] =
     Eff.guarantee(self)(fin)
+
+  def cancelable(fin: UEff[Unit]): Eff[E, A] =
+    Eff.cancelable(self)(fin)
 
   def guaranteeCase(fin: Outcome[Eff.Of[E], Throwable, A] => IO[Unit]): Eff[E, A] =
     Eff.guaranteeCase(self)(fin)

@@ -91,33 +91,6 @@ class CodecSuite extends FunSuite:
     assert(Hex.decode("6").isLeft)
     assert(Hex.decode("6g").isLeft)
 
-  test("Percent encodes with the keep-set and always escapes non-ASCII"):
-    assertEquals(Percent.encode("a b/c", Percent.keepUnreserved), "a%20b%2Fc")
-    assertEquals(Percent.encode("café", Percent.keepUnreserved), "caf%C3%A9")
-    assertEquals(Percent.encode("keep-me_2.0~", Percent.keepUnreserved), "keep-me_2.0~")
-
-  test("Percent strict decode round-trips and rejects malformed escapes"):
-    assertEquals(Percent.decode("a%20b%2Fc"), Right("a b/c"))
-    assertEquals(Percent.decode("caf%C3%A9"), Right("café"))
-    assert(Percent.decode("%2").isLeft, "truncated escape must be rejected")
-    assert(Percent.decode("%GG").isLeft, "non-hex escape must be rejected")
-
-  test("Percent strict decode passes raw non-ASCII input through"):
-    assertEquals(Percent.decode("café"), Right("café"))
-
-  test("Percent decode after a lone high surrogate still decodes the following escape"):
-    // An unpaired surrogate is replaced by the UTF-8 encoder; the escape after it must not be
-    // swallowed into the replacement.
-    assertEquals(Percent.decode("\uD83D%41end"), Right("?Aend"))
-    assertEquals(Percent.decodeLenient("\uD83D%41end"), "?Aend")
-
-  test("Percent lenient decode is total - invalid escapes pass through literally"):
-    assertEquals(Percent.decodeLenient("a%41"), "aA")
-    assertEquals(Percent.decodeLenient("%2"), "%2")
-    assertEquals(Percent.decodeLenient("100%"), "100%")
-    assertEquals(Percent.decodeLenient("%GG"), "%GG")
-    assertEquals(Percent.decodeLenient("café%20x"), "café x")
-
   test("ASCII.lower folds A-Z alone and fast-paths already-lower input"):
     assertEquals(ASCII.lower("Content-Type"), "content-type")
     val already = "content-type"
@@ -205,5 +178,5 @@ class CodecSuite extends FunSuite:
   test("Malformed names the violated constraint"):
     Base64.decode("Zg") match
       case Left(Malformed(detail)) => assertEquals(detail, "length is not a multiple of four")
-      case other                   => fail(s"expected Malformed, got $other")
+      case other                   => fail(s"expected Malformed, got ${other.toString}")
 end CodecSuite

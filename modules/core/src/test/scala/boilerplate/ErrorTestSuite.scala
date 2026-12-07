@@ -124,8 +124,8 @@ class ErrorTestSuite extends FunSuite:
 
   test("an ErrorTest is not a TypeTest, so a legacy signature does not silently accept it"):
     assert(
-      !typeChecks(
+      typeCheckErrors(
         "summon[scala.reflect.TypeTest[Throwable, boilerplate.TestError.Io]](using summon[boilerplate.ErrorTest[boilerplate.TestError.Io]])"
-      )
+      ).exists(_.message.contains("Required: scala.reflect.TypeTest[Throwable, boilerplate.TestError.Io]"))
     )
 end ErrorTestSuite

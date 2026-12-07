@@ -25,7 +25,7 @@ import munit.FunSuite
 import boilerplate.codec.Hex
 
 class UUIDSuite extends FunSuite:
-  private def bytes(hex: String): Slice = Slice.of(Hex.decode(hex).toOption.get)
+  private def bytes(hex: String): Slice[Write] = Slice.of(Hex.decode(hex).toOption.get)
 
   // RFC 9562 Appendix A.3: 16 random octets, of which v4 overwrites the version nibble and the
   // variant bits alone.

@@ -1,0 +1,219 @@
+---
+title: C bindings on Scala Native
+---
+
+# C bindings on Scala Native
+
+`boilerplate` on Scala Native, and `boilerplate-native` for the build target. [Byte views and secrets](bytes.md)
+covers `Slice` itself.
+
+## Views over C memory
+
+`Slice.of(ptr, length)` views bytes C owns, read-only; `Slice.writable(ptr, length)` views memory the caller may write,
+such as a receive buffer. `Span[A, P]` is the element-typed view, for the `float *` and `int32_t *` buffers a C library
+reads and writes: `Span.of(ptr, n)` reads, `Span.writable(ptr, n)` writes, and `Span.of(array)` views a `Short`, `Int`,
+`Long`, `Float` or `Double` array.
+
+```scala
+import scala.scalanative.unsafe.*
+import boilerplate.*
+
+def logits(ctx: Ptr[Byte], vocabulary: Int): Span[Float, Read] = Span.of(llama_get_logits(ctx), vocabulary)
+
+def argmax(values: Span[Float, Read]): Int =
+  (1 until values.length).foldLeft(0)((best, i) => if values(i) > values(best) then i else best)
+```
+
+- The constructors that take a pointer accept what C returns, `NULL` included: a zero length gives the empty view whatever the pointer,
+  so the `NULL` C returns for no bytes is the empty view; a `NULL` with a nonzero length raises
+  `IllegalArgumentException`. An empty view's pointer is never `NULL`.
+- C keeps the memory alive and unchanged while the view is used; nothing in the view can check that.
+- A view of one or more bytes of an array keeps the array reachable while the view is.
+- `Span` indexing is inline and bounds-checked, so a loop over a `Span` costs what one over the pointer does, plus the
+  check.
+
+`Slice.borrowing(ptr, length)(f)` lends a read view to `f` alone. A binding that hands C's memory to its own callers
+lends it the same way, so callers who enable capture checking cannot keep the view past the C call's guarantee:
+
+```scala
+import language.experimental.captureChecking
+import scala.annotation.targetName
+import scala.scalanative.unsafe.*
+import boilerplate.*
+
+object sqlite:
+  opaque type Db = Ptr[Byte]
+  opaque type Stmt = Ptr[Byte]
+
+  @extern private object C:
+    def sqlite3_close(db: Db): CInt = extern
+    def sqlite3_finalize(stmt: Stmt): CInt = extern
+    def sqlite3_column_blob(stmt: Stmt, column: CInt): Ptr[Byte] | Null = extern
+    def sqlite3_column_bytes(stmt: Stmt, column: CInt): CInt = extern
+
+  extension (db: Db) def close(): CInt = C.sqlite3_close(db)
+  extension (stmt: Stmt)
+    @targetName("finalizeStmt") def close(): CInt = C.sqlite3_finalize(stmt)
+    def blob[A](column: Int)(f: Slice[Read]^ => A): A =
+      Slice.borrowing(C.sqlite3_column_blob(stmt, column), C.sqlite3_column_bytes(stmt, column))(f)
+```
+
+Each C handle is an opaque type declared in the object that holds its `@extern` declarations, so the handle is its
+pointer there and opaque everywhere else. A C function that can return `NULL` is declared `| Null`, and the `Null` is
+eliminated through [`boilerplate.nullable`](nulls.md) or by a constructor that takes a pointer. Two handles over one representation that
+share an operation name erase to one signature, so one of them takes `@targetName`.
+
+## Memory C holds by address: `NativeBuffer`
+
+`NativeBuffer.allocate(length, alignment)` gives zeroed memory aligned for C, held until `free()`, which wipes it.
+`use` lends it as a `Slice[Write]`, `span` as a `Span[A, Write]`.
+
+```scala
+import scala.scalanative.unsafe.*
+import boilerplate.*
+
+def submit(tokens: Array[Int]): CInt =
+  val batch = NativeBuffer.allocate(tokens.length * 4, 64)
+  try
+    batch.span[Int, Unit](ids => tokens.indices.foreach(i => ids(i) = tokens(i)))
+    run_batch(batch.use(_.unsafePtr), tokens.length)
+  finally batch.free()
+```
+
+- The address stays the buffer's from `allocate` to `free()`, even while only C holds it: a `llama_batch`, a libuv
+  request, a `SQLITE_STATIC` bind. Free it only once C has let go.
+- A view used after `free()` reaches the buffer's own wiped memory, never another allocation's.
+- `use` and `span` raise `IllegalStateException` once the buffer is freed, and `free()` raises while a view is in use
+  on any thread. `free()` is idempotent.
+- `alignment` is a power of two of at least 8, and `length` is positive.
+- The memory comes from the collector's heap, which Scala Native does not return to the operating system: a process
+  keeps the high-water mark of its buffers.
+- `boilerplate-effect` adds `NativeBuffer.scoped(length, alignment)`, a resource freeing the buffer on release.
+
+## Callbacks from C: `Callbacks`
+
+A registry keeps the Scala objects a C library calls back into. `store` returns a `Callbacks.Token`, which C carries
+as the callback's `void *` user data; the callback reads its object back through `fold`.
+
+```scala
+import scala.scalanative.unsafe.*
+import boilerplate.*
+
+object Collations:
+  val registry: Callbacks.Shared[Collation] = Callbacks.Shared[Collation]()
+
+  val compare: CFuncPtr5[CVoidPtr, CInt, CVoidPtr, CInt, CVoidPtr, CInt] =
+    CFuncPtr5.fromScalaFunction { (data, n1, p1, n2, p2) =>
+      registry.fold(Callbacks.Token.of(data))(0)(c => c.compare(Slice.of(p1, n1), Slice.of(p2, n2)))
+    }
+
+  val destroy: CFuncPtr1[CVoidPtr, Unit] =
+    CFuncPtr1.fromScalaFunction(data => { val _ = registry.release(Callbacks.Token.of(data)) })
+
+def register(db: Ptr[Byte], name: CString, collation: Collation): CInt =
+  sqlite3_create_collation_v2(
+    db, name, SQLITE_UTF8, Collations.registry.store(collation).toPtr, Collations.compare, Collations.destroy
+  )
+```
+
+- A function made into a C function pointer closes over no local state, so the registry and the callbacks live in an
+  object.
+- `fold`'s first argument is what the callback returns to C when the token names nothing. A callback never throws:
+  an exception must not unwind through C frames.
+- A token names a slot and that slot's generation. A token C keeps after its release finds nothing, never the slot's
+  next occupant; another registry's token finds nothing except by a 2^-40 chance per look-up.
+- `Callbacks.Shared` looks up from any thread, C's own included, with no lock and no allocation; `store` and `release`
+  take a lock. `release` does not wait for a callback already running on another thread, so free what a token names
+  only once C can no longer be inside the callback: after the call that runs it returns, or in the destructor C calls
+  when it lets go of the user data, as `destroy` does above.
+- `Callbacks.Confined` serves one thread, an event loop's, with no synchronisation and no allocation once grown.
+  Under `-Ycheck-reentrant`, a `val` holding one in an object takes `@scala.annotation.internal.unshared`.
+- A registry holds at most `Callbacks.Capacity` (16,760,836) objects at once. It grows and never shrinks.
+
+### What a callback costs
+
+With the Immix or Commix collector and multithreading, Scala Native's defaults, a callback that C makes on a thread
+not then running Scala - a library's own thread, or the calling thread inside an `@blocking` extern call - first
+enters the runtime through one process-wide lock, which a collection also holds. Those entries are serialised across
+threads, and each waits out a collection in progress. A callback on a thread the runtime has not seen also registers
+that thread first, so a library that starts a thread per task pays that per task. A callback on the calling thread
+inside a plain extern call takes no lock.
+
+Measured on GitHub-hosted runners, in nanoseconds per callback:
+
+| Target             | One foreign thread | Each of eight foreign threads |
+|--------------------|-------------------:|------------------------------:|
+| `linux-x86_64`     |                166 |                         1,184 |
+| `linux-aarch_64`   |                198 |                         1,637 |
+| `osx-x86_64`       |                137 |                         2,699 |
+| `osx-aarch_64`     |                 51 |                         1,835 |
+| `windows-x86_64`   |              1,301 |                        73,522 |
+| `windows-aarch_64` |              1,245 |                        44,305 |
+
+What a binding controls:
+
+- A callback that only asks whether to stop - ggml's abort callback, SQLite's progress handler used as a cancel - is
+  `StopFlag`'s bundled poll, which enters no Scala.
+- Where the binding sets how often C calls back, set the rate so that the entry is small against the work between
+  callbacks.
+- Declare an extern call `@blocking` when it may run long: collections proceed during it, but each callback inside
+  it pays the entry, a collation once per comparison. Declare it plain when it is short: its callbacks pay nothing,
+  and every other thread's collection waits for it to return.
+- Where the rate is the application's, as libuv's completions under an `@blocking` `uv_run` are, a C callback that
+  records each completion for Scala to drain after `uv_run` returns pays one entry per turn of the loop, where a
+  Scala callback pays one per completion.
+
+## Stopping a blocking C call: `StopFlag`
+
+A blocking C call cannot be interrupted, so cancelling the fibre that runs it waits for the call to return.
+`StopFlag()` is a request to stop that C reads through `StopFlag.poll`, a bundled C function of one load that enters
+no Scala. The poll's type follows the callback the library declares: `CFuncPtr1[CVoidPtr, CInt]` for SQLite's
+`int (*)(void *)`, `CFuncPtr1[CVoidPtr, CBool]` for ggml's `bool (*)(void *)`. `flag.toPtr` is its user data.
+
+```scala
+import scala.scalanative.unsafe.*
+import cats.effect.IO
+import boilerplate.StopFlag
+
+def cancellable(db: Ptr[Byte], flag: StopFlag): Unit =
+  sqlite3_progress_handler(db, 1000, StopFlag.poll, flag.toPtr)
+
+def step(stmt: Ptr[Byte], flag: StopFlag): IO[CInt] =
+  IO.blocking(sqlite3_step(stmt)).cancelable(IO(flag.set())).guarantee(IO(flag.clear()))
+```
+
+- `cancelable` runs its finaliser on cancel and then waits for the call, so setting the flag is what makes the call
+  return. `Eff` has the same `cancelable`.
+- Clear the flag once the step has ended, however it ended, so whatever runs next on the connection starts clear. A
+  flag set before the call begins still stops it; `sqlite3_interrupt` would not, since SQLite clears an interrupt when
+  a statement starts with no other statement running.
+- The flag is one `int` on 128 bytes of its own, valid from creation until `free()`. `free()` sets it, so a library
+  that polls late reads stop; free it only once the library can no longer poll, after the handler is removed or the
+  context freed. After `free()`, everything but another `free()` raises `IllegalStateException`.
+- `boilerplate-effect` adds `StopFlag.scoped`, a resource freeing the flag on release. Acquire it before the context
+  that polls it, so the context is released first.
+- The period, 1000 above, trades an indirect call every that many SQLite virtual machine instructions against how soon a
+  cancel lands.
+
+## The build target: `boilerplate-native`
+
+`boilerplate.Platform` gives the target's OS and architecture as compile-time constants. Exactly one of `linux`,
+`darwin` and `windows`, and one of `x86_64` and `aarch64`, is `true`, because each target is its own classified jar;
+`inline if` on them leaves only the branch for the target.
+
+```scala
+import boilerplate.{OS, Platform}
+
+inline def libraryFile(name: String): String =
+  inline if Platform.windows then s"$name.dll"
+  else inline if Platform.darwin then s"lib$name.dylib"
+  else s"lib$name.so"
+
+def system: String = Platform.os match
+  case OS.Linux   => "Linux"
+  case OS.Darwin  => "macOS"
+  case OS.Windows => "Windows"
+```
+
+`Platform.os` and `Platform.arch` give the `OS` and `Arch` enum values. Their cases carry sbt-snx's names for a target,
+so a build definition and the code it builds agree; sbt-snx's `osx` classifier is `OS.Darwin`.

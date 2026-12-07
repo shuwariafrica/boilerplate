@@ -22,7 +22,7 @@ package boilerplate
 
 import scala.language.experimental.captureChecking
 
-// The opted-in caller. Escape rejection is asserted by the build's `checkCaptureEscapes`, not here:
+// The opted-in caller. Escape rejection is asserted by the build's `checkCompileFixtures`, not here:
 // `typeCheckErrors` compiles its snippet in a nested scope, where the language import is rejected
 // and the body is never capture-checked, so such a row would pass without the `^` annotation.
 class SecretBorrowSuite extends munit.FunSuite:
@@ -31,6 +31,5 @@ class SecretBorrowSuite extends munit.FunSuite:
     assertEquals(secret.use(view => view(0)), 7.toByte)
 
   test("a re-sliced view is readable inside the scope and its copy outlives it"):
-    val secret = Secret.fill(4)(view => { view(1) = 8; view(2) = 9 })
+    val secret = Secret.fill(4) { view => view(1) = 8; view(2) = 9 }
     assertEquals(secret.use(view => view.drop(1).take(2).toArray).toList, List[Byte](8, 9))
-end SecretBorrowSuite

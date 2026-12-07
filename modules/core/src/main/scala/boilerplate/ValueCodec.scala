@@ -20,17 +20,17 @@
  */
 package boilerplate
 
+import scala.annotation.nowarn
+
 /** Scalar wire-text codec: the one `String <-> A` seam for path captures, query parameters, header
-  * values, form fields, environment variables, and command arguments. Body payloads, with their
-  * streams and media types, are a downstream concern, and decoding is pure - effectful or streaming
-  * decode belongs to the layers that own those capabilities.
+  * values, form fields, environment variables, and command arguments. Decoding is pure. A body
+  * payload, with its stream and media type, is not a scalar and has no codec here.
   *
   * The typed failure travels as the abstract [[ValueCodec.Error Error]] member: a domain scalar
   * surfaces its own sealed family, so a direct decode site branches exhaustively, while a generic
   * consumer widens `Error <: Throwable` for free. Every constructor and given here carries the
   * member precisely ([[ValueCodec$.Aux Aux]]); a seam returning bare `ValueCodec[A]` erases the
-  * family and with it exhaustivity, so erasure is the consumer's deliberate act, never this
-  * library's default.
+  * family, and exhaustivity with it.
   *
   * Laws: `decode(encode(a)) == Right(a)`; `encode` is total and canonical - one wire text per
   * value; a normalising `decode` is idempotent through re-encoding. The test-kit artefact carries
@@ -49,14 +49,14 @@ trait ValueCodec[A]:
 
   def encode(value: A): String
 
-/** Provides the precise alias, the constructor, the primitive givens, and the compile-time refusals
-  * for [[boilerplate.ValueCodec ValueCodec]].
-  */
 object ValueCodec:
 
   /** [[boilerplate.ValueCodec ValueCodec]] with the `Error` member made precise - the form every
     * seam that hands codecs onward should name, so exhaustive branching survives the crossing.
     */
+  // Scala 3.9.0 reports the refinement's `Error` member as a type parameter shadowing
+  // `scala.Error`, a false positive (the parameter is `E`); remove once a compiler release does not.
+  @nowarn("id=E226")
   type Aux[A, E <: Throwable] = ValueCodec[A] { type Error = E }
 
   /** Decode failure for scalars with no richer error family. The message names the violated
@@ -74,7 +74,7 @@ object ValueCodec:
 
   given string: Aux[String, Nothing] = ValueCodec(Right(_), identity)
 
-  // NOT `toIntOption`/`toLongOption`: those admit any Unicode decimal digit and a leading `+`
+  // Not `toIntOption`/`toLongOption`: those admit any Unicode decimal digit and a leading `+`
   // ("\u0664\u0661\u0669".toIntOption is Some(419)), which no wire field may accept. The reads
   // here admit ASCII digits and a single leading `-` alone; leading zeros normalise.
   given int: Aux[Int, Invalid] = ValueCodec(
@@ -136,6 +136,6 @@ object ValueCodec:
   /** Refused: a borrowed view must not be encoded past its lifetime. Summoning this is a compile
     * error.
     */
-  inline given slice: ValueCodec[Slice] =
+  inline given slice: [P <: Read] => ValueCodec[Slice[P]] =
     scala.compiletime.error("a ValueCodec[Slice] must not exist: a borrowed view must not be encoded past its lifetime")
 end ValueCodec

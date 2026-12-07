@@ -21,11 +21,13 @@
 package boilerplate.codec
 
 import scala.annotation.tailrec
+import scala.language.experimental.captureChecking
 
+import boilerplate.Read
 import boilerplate.Slice
 
 /** RFC 4648 section 8 base16. `encode` emits lower case - the canonical form for digests and
-  * fingerprints. `decode` accepts BOTH cases (transcribed hex arrives in either), so it is
+  * fingerprints. `decode` accepts both cases (transcribed hex arrives in either), so it is
   * deliberately not canonical-strict: one octet string has mixed-case spellings, and anything keyed
   * on hex text must key on the decoded bytes instead. An odd length or a non-hex character is
   * [[Malformed]].
@@ -33,7 +35,7 @@ import boilerplate.Slice
 object Hex:
   private val digits = "0123456789abcdef"
 
-  def encode(bytes: Slice): String =
+  def encode(bytes: Slice[Read]^): String =
     val out = new StringBuilder(bytes.length * 2)
     @tailrec def go(i: Int): Unit =
       if i < bytes.length then

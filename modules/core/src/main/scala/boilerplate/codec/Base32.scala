@@ -21,13 +21,15 @@
 package boilerplate.codec
 
 import scala.annotation.tailrec
+import scala.language.experimental.captureChecking
 
+import boilerplate.Read
 import boilerplate.Slice
 
-/** RFC 4648 section 6 base32, UNPADDED upper case - the alphabet enrolment URIs and human
+/** RFC 4648 section 6 base32, unpadded upper case - the alphabet enrolment URIs and human
   * transcription carry binary values in. `decode` admits only the one canonical encoding: lower
   * case, `=` padding, any character outside `A-Z2-7`, a length of 1, 3 or 6 modulo 8, or a final
-  * symbol whose unused low bits are set is [[Malformed]]. Table-driven, so NOT constant time - a
+  * symbol whose unused low bits are set is [[Malformed]]. Table-driven, so not constant time - a
   * transcribed value is read once, never compared on a hot path.
   */
 object Base32:
@@ -37,7 +39,7 @@ object Base32:
     for i <- 0 until alphabet.length do t(alphabet.charAt(i).toInt) = i
     t
 
-  def encode(bytes: Slice): String =
+  def encode(bytes: Slice[Read]^): String =
     // Division first: `length * 8` overflows Int past 268 MiB while the output stays
     // representable - the same overflow class the base64 decode sizing guards against.
     val out = new StringBuilder(bytes.length / 5 * 8 + (bytes.length % 5 * 8 + 4) / 5)

@@ -37,7 +37,7 @@ final class Db(val config: Config)
 final class Cache(val config: Config)
 final class Server(val db: Db, val cache: Cache)
 final class Metrics()
-final class PgConfig(url: String) extends Config(url)
+final class PgConfig(address: String) extends Config(address)
 
 // A kernel-scale graph: twelve services, three embedded diamonds (joins at K4, K9, K12), depth
 // eight - the size and shape of a real application service kernel, which the four-node diamond
@@ -120,7 +120,8 @@ class ProviderSuite extends CatsEffectSuite:
     val _ = summon[wired.type <:< EffResource[NotFound | IOError, Db]]
     // Over-narrow ascription is rejected: neither provider's arm may be dropped.
     assert(
-      !scala.compiletime.testing.typeChecks("""
+      scala.compiletime.testing
+        .typeCheckErrors("""
         import boilerplate.effect.*
         val config: Provider[EmptyTuple, AppError.NotFound, Config] =
           Provider(EffResource.eval(Eff.succeed(Config("u"))): EffResource[AppError.NotFound, Config])
@@ -128,6 +129,7 @@ class ProviderSuite extends CatsEffectSuite:
           Provider((c: Config) => EffResource.eval(Eff.succeed(Db(c))): EffResource[IOError, Db])
         val narrow: EffResource[AppError.NotFound, Db] = Provider.wire[Db](config, db)
       """)
+        .exists(_.message.contains("boilerplate.effect.AppError.NotFound | boilerplate.effect.IOError,"))
     )
     run(wired.use(d => Eff.succeed(d.config.url))).map(assertEquals(_, Right("u")))
 

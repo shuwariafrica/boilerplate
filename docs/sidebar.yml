@@ -1,0 +1,23 @@
+index: getting-started.md
+
+subsection:
+  - title: Validated values
+    page: values.md
+  - title: Typed errors
+    page: errors.md
+  - title: Nulls
+    page: nulls.md
+  - title: Byte views and secrets
+    page: bytes.md
+  - title: Text and byte codecs
+    page: codecs.md
+  - title: C bindings on Scala Native
+    page: native-interop.md
+  - title: Typed effects
+    page: effect.md
+  - title: Resources, wiring, retry and pools
+    page: resources.md
+  - title: Streams
+    page: streams.md
+  - title: Test kits
+    page: testing.md

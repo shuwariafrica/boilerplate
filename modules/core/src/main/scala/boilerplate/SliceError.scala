@@ -22,19 +22,20 @@ package boilerplate
 
 import scala.language.experimental.captureChecking
 
-/** The typed error for the untrusted-bounds reader [[sliceOrError]] - wire input whose bounds are
-  * attacker-controlled. Trusted-bounds operations (`take`/`drop`/`slice`,
-  * `apply`/`readBE`/`readLE`) raise instead.
+/** The typed error for a range that does not fit a view: wire input whose bounds an attacker may
+  * set, read through [[sliceOrError]], and an encoding into a view too short for it. Trusted-bounds
+  * operations (`take`/`drop`/`slice`, `apply`/`readBE`/`readLE`) raise instead.
   */
 sealed abstract class SliceError(message: String) extends TypedError(message, None)
 object SliceError:
   /** The requested range `[from, until)` did not satisfy `0 <= from <= until <= length`. */
   final case class OutOfBounds(from: Int, until: Int, length: Int) extends SliceError(s"slice [$from, $until) is outside [0, $length]")
 
-extension (s: Slice^)
-  /** The untrusted-bounds reader for wire input: `Right(view)` when `0 <= from <= until <= length`,
-    * else `Left(SliceError.OutOfBounds)`. Trusted callers use `slice`, which raises.
+extension [P <: Read](s: Slice[P]^)
+  /** The untrusted-bounds reader for wire input: `Right(view)`, with the same permission, when
+    * `0 <= from <= until <= length`, else `Left(SliceError.OutOfBounds)`. Trusted callers use
+    * `slice`, which raises.
     */
-  def sliceOrError(from: Int, until: Int): Either[SliceError, Slice^{s}] =
+  def sliceOrError(from: Int, until: Int): Either[SliceError, Slice[P]^{s}] =
     if 0 <= from && from <= until && until <= s.length then Right(s.slice(from, until))
     else Left(SliceError.OutOfBounds(from, until, s.length))

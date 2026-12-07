@@ -111,7 +111,7 @@ class NullableTests extends FunSuite:
 
   test("fold: applies transform to non-null value") {
     val value: String | Null = "hello"
-    assertEquals(value.fold("default")(_.length), 5)
+    assertEquals(value.fold(-1)(_.length), 5)
   }
 
   test("fold: returns ifNull for null value") {

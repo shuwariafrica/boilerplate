@@ -18,20 +18,22 @@
  * IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
  * CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
+package boilerplate.effect
 
-#include <stddef.h>
+import scala.language.experimental.captureChecking
 
-/*
- * Backs `Slice.wipe`. A secure erase must survive even where the region is proven never read again
- * (the erase-then-free pattern a plain memset is elided from), so the destination is `volatile`,
- * which the optimiser may not drop. Hand-rolled rather than `explicit_bzero`/`memset_s`, which are
- * not uniformly present across the six target toolchains.
- */
-void scalanative_boilerplate_wipe(void *buffer, size_t length) {
-    volatile unsigned char *p = (volatile unsigned char *)buffer;
-    size_t i = 0;
-    while (i < length) {
-        p[i] = (unsigned char)0;
-        i += 1;
-    }
-}
+import cats.effect.IO
+import cats.effect.kernel.Resource
+
+import boilerplate.Secret
+import boilerplate.Slice
+import boilerplate.Write
+
+// Not in the shared sources: Native's NativeBuffer.scoped and StopFlag.scoped are other top-level `scoped`s
+// in this package, and the compiler admits same-named top-level definitions only from one file (E161).
+extension (secret: Secret.type)
+  /** A resource filling a secret of `size` bytes through `init` and destroying it on release - on
+    * success, typed error, and cancellation alike.
+    */
+  def scoped(size: Int)(init: Slice[Write]^ => Unit): EffResource[Nothing, Secret] =
+    Resource.make(IO(Secret.fill(size)(init)))(s => IO(s.destroy()))

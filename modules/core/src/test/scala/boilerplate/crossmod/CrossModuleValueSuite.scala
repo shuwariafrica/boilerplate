@@ -26,16 +26,16 @@ import boilerplate.*
 
 // Sits in a child package rather than `boilerplate` so the opaque types' underlying representation
 // is abstract here, exercising that the trait's final `inline` bodies - which call the PROTECTED
-// `wrap` and `validate` - expand soundly at a call site outside the defining scope.
-class CrossModuleUnwrapSuite extends FunSuite:
+// `wrap` and the package-private `validated` - expand soundly at a call site outside the defining scope.
+class CrossModuleValueSuite extends FunSuite:
 
-  test("of round-trips through unwrap for a String-based opaque"):
+  test("of round-trips through value for a String-based opaque"):
     val constructed = NonEmptyString.of("hello")
-    assertEquals(constructed.map(NonEmptyString.unwrap), Right("hello"))
+    assertEquals(constructed.map(_.value), Right("hello"))
 
-  test("of round-trips through unwrap for an Int-based opaque"):
+  test("of round-trips through value for an Int-based opaque"):
     val constructed = PositiveInt.of(42)
-    assertEquals(constructed.map(PositiveInt.unwrap), Right(42))
+    assertEquals(constructed.map(PositiveInt.value), Right(42))
 
   test("of returns Left for invalid input across the boundary"):
     assert(NonEmptyString.of("").isLeft)
@@ -43,35 +43,37 @@ class CrossModuleUnwrapSuite extends FunSuite:
   test("of round-trips for a custom-error opaque"):
     val original = "user@domain.com"
     val constructed = Email.of(original)
-    assertEquals(constructed.map(Email.unwrap), Right(original))
+    assertEquals(constructed.map(_.value), Right(original))
 
-  test("ofUnsafe constructs and unwrap extracts across the boundary"):
+  test("an opted-in ofUnsafe constructs and value extracts across the boundary"):
     val value: NonEmptyString = NonEmptyString.ofUnsafe("hello")
-    val underlying: String = NonEmptyString.unwrap(value)
+    val underlying: String = value.value
     assertEquals(underlying, "hello")
 
-  test("ofUnsafe throws across the boundary"):
+  test("an opted-in ofUnsafe throws across the boundary"):
     intercept[IllegalArgumentException]:
       NonEmptyString.ofUnsafe("")
 
-  test("ofUnsafe round-trips for a phantom-typed opaque"):
-    val wrapped = Distance.Metres.ofUnsafe(100.0)
-    val result: Double = Distance.Metres.unwrap(wrapped)
+  test("a phantom family's value reads across the boundary"):
+    val wrapped = Distance.Metres(100.0)
+    val result: Double = wrapped.value
     assertEquals(result, 100.0)
 
   test("the compile-time apply expands at a call site outside the defining scope"):
-    assertEquals(CheckedPositive.unwrap(CheckedPositive(7)), 7)
+    assertEquals(CheckedPositive(7).value, 7)
 
   test("wrap stays inaccessible from another package"):
     val errors = scala.compiletime.testing.typeCheckErrors:
       """
       boilerplate.PositiveInt.wrap(0)
       """
-    assert(errors.nonEmpty, "wrap was accessible outside the companion's scope")
+    assert(errors.exists(_.message.contains("protected method wrap can only be accessed from object PositiveInt")),
+           errors.map(_.message).mkString("\n")
+    )
 
   test("SecretToken constructs and extracts across the boundary"):
-    val token = SecretToken.ofUnsafe("my-secret")
-    val underlying: String = SecretToken.unwrap(token)
+    val token = SecretToken("my-secret")
+    val underlying: String = SecretToken.value(token)
     assertEquals(underlying, "my-secret")
 
-end CrossModuleUnwrapSuite
+end CrossModuleValueSuite

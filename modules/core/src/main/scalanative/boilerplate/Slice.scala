@@ -20,9 +20,9 @@
  */
 package boilerplate
 
+import java.nio.charset.StandardCharsets
+
 import scala.annotation.publicInBinary
-import scala.annotation.tailrec
-import scala.annotation.unused
 import scala.compiletime.erasedValue
 import scala.compiletime.error
 import scala.language.experimental.captureChecking
@@ -31,140 +31,157 @@ import scala.scalanative.unsafe.CSize
 import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsafe.UnsafeRichArray
 import scala.scalanative.unsafe.extern
+import scala.scalanative.unsafe.fromCStringSlice
 import scala.scalanative.unsafe.name
 import scala.scalanative.unsigned.*
 
-/** A bounds-checked, borrowing view over caller-owned bytes - the ecosystem's one byte-slice
-  * vocabulary. A `Slice` never owns, frees, or outlives its backing region: it is a borrower, valid
-  * only while the caller keeps that region alive.
+import boilerplate.nullable.*
+
+/** A bounds-checked view over bytes someone else owns, and the shape bytes cross the C boundary in.
+  * A `Slice` never owns, frees or outlives its memory: it is valid while the owner keeps that
+  * memory alive.
   *
-  * The class is a bare carrier; every operation lives as an extension in [[Slice$ Slice]]. Construct with
-  * [[Slice$.of of]] (bounds-checked); re-slice with `take`/`drop`/`slice` (each a fresh header over
-  * the same memory, no copy); read with `apply`/`readBE`/`readLE`/`contentEquals`; write with
-  * `update`/`writeBE`/`writeLE`; copy out with `toArray`/`copyInto`; erase in place with `wipe`.
-  * The `unsafe*` accessors are the seam for library-author backends and are platform-specific (an
-  * array and offset on JVM/JS, an interior pointer on Native); ordinary users never need them.
+  * `P` is the permission the view grants. Every view reads; a `Slice[Write]` also writes in place,
+  * and is a `Slice[Read]` by subtyping, so a reader accepts either. Re-slicing keeps the
+  * permission. Its operations are the extensions in [[Slice$ Slice]].
   *
-  * Every slice is lowered at construction to an interior pointer plus an `anchor` that keeps a
-  * GC-managed backing array reachable; array- and pointer-backed memory then share one branch-free
-  * code path. Soundness rests on the non-moving GC guarantee - an interior pointer stays valid for
-  * as long as `anchor` is reachable, which every re-slice preserves.
+  * Under `strictEquality`, `==` between views does not compile: compare content with
+  * `contentEquals`, or with `constantTimeEquals` where timing must not reveal the bytes.
+  *
+  * Every view is a pointer into its memory and a length; a view of one or more bytes of an array
+  * keeps the array reachable while the view is. `unsafePtr` hands the memory to C. It is outside
+  * the permission: a write through it is not refused, whatever `P` is. It is never null.
   */
-// `anchor` roots the backing array so the interior `unsafePtr` stays valid; its value is never
-// observed (only propagated to re-slices), hence @unused.
-final class Slice private (@unused private val anchor: AnyRef | Null, val unsafePtr: Ptr[Byte], val length: Int) derives CanEqual
+final class Slice[+P <: Read] private (val unsafePtr: Ptr[Byte], val length: Int)
 
-/** Provides constructors, readers, and re-slicing extensions for [[boilerplate.Slice Slice]]. */
 object Slice:
-  /** A view over the whole array. */
-  def of(array: Array[Byte]): Slice = of(array, 0, array.length)
+  /** A writable view over the whole array. An empty array gives [[empty]]. */
+  def of(array: Array[Byte]): Slice[Write] =
+    if array.length == 0 then empty else new Slice[Write](array.atUnsafe(0), array.length)
 
-  /** A view over `array[offset, offset + length)`. Requires the range to be within `array`. */
-  def of(array: Array[Byte], offset: Int, length: Int): Slice =
-    require(offset >= 0 && length >= 0 && offset + length <= array.length, "slice bounds")
-    if array.length == 0 then empty
-    else new Slice(array, array.atUnsafe(offset), length)
-
-  /** A pointer-backed view over a caller-owned region (the FFI `(Ptr, len)` world). The caller
-    * keeps the region alive for as long as any slice derived from it is used; prefer
-    * [[borrowing]] for a scoped lifetime.
+  /** A writable view over `array[offset, offset + length)`; the range must lie within `array`. A
+    * zero length gives [[empty]], which keeps no reference to `array`.
     */
-  def of(ptr: Ptr[Byte], length: Int): Slice =
-    require(length >= 0, "slice bounds")
-    new Slice(null, ptr, length) // scalafix:ok DisableSyntax.null
+  def of(array: Array[Byte], offset: Int, length: Int): Slice[Write] =
+    Check(offset >= 0 && length >= 0 && length <= array.length && offset <= array.length - length, "slice bounds")
+    if length == 0 then empty else new Slice[Write](array.atUnsafe(offset), length)
 
-  /** Runs `f` with a pointer-backed `Slice` valid only for that call - the scoped, safe shape over
-    * the raw [[of]] `(ptr, length)` seam. The caller keeps the region alive across `f` (e.g. an
-    * enclosing `stackalloc`/`Zone`); copy out with `toArray` to persist a value beyond it.
-    *
-    * The `Slice^` continuation makes that lifetime enforced rather than documented: a caller with
-    * `import language.experimental.captureChecking` cannot let the view escape `f` - by returning
-    * it, by capturing it in a suspended effect built inside `f`, or by returning a view re-sliced
-    * from it. A caller that has not opted in compiles unchanged.
+  // `Ptr[?] | Null` departs from the rule that Null never appears in a public signature: C hands these doors
+  // NULL (a zero-length SQLite BLOB, an invalid llama output id), and the door is where the rule for it lives.
+
+  /** A read view over `length` bytes C owns at `ptr`, which C keeps alive while the view is used. A
+    * zero length gives [[empty]], whatever `ptr` is, so a NULL C returns for no bytes is the empty
+    * view; a NULL with a nonzero length is refused. Any pointer may be viewed as bytes, as C reads
+    * any object through `unsigned char*`.
     */
-  // Not `inline`: inlining substitutes the continuation at the call site, where the capture
-  // constraint is not enforced and the escape this exists to reject compiles.
-  def borrowing[A](ptr: Ptr[Byte], length: Int)(f: Slice^ => A): A = f(of(ptr, length))
+  def of(ptr: Ptr[?] | Null, length: Int): Slice[Read] = pointer(ptr, length)
 
-  /** The empty view. */
-  val empty: Slice =
-    val anchor = new Array[Byte](1) // stable non-null address for the empty view
-    new Slice(anchor, anchor.atUnsafe(0), 0)
+  /** As [[of(ptr* of]], for memory the caller owns and may write: a receive buffer, an
+    * out-parameter.
+    */
+  def writable(ptr: Ptr[?] | Null, length: Int): Slice[Write] = pointer(ptr, length)
 
-  extension (s: Slice^)
+  /** Runs `f` on a read view of `length` bytes at `ptr`, valid for that call alone; the caller
+    * keeps the memory alive across it. A caller that imports
+    * `language.experimental.captureChecking` cannot let the view, or one re-sliced from it, escape
+    * `f`; copy out with `toArray` to keep the bytes.
+    */
+  // Not `inline`: inlining substitutes the continuation at the call site, where the capture constraint is
+  // not enforced and the escape this exists to refuse compiles.
+  def borrowing[A](ptr: Ptr[?] | Null, length: Int)(f: Slice[Read]^ => A): A = f(of(ptr, length))
+
+  /** The view of no bytes. Its pointer is not null. */
+  val empty: Slice[Write] =
+    val backing = new Array[Byte](1)
+    new Slice[Write](backing.atUnsafe(0), 0)
+
+  private def pointer(ptr: Ptr[?] | Null, length: Int): Slice[Write] =
+    Check(length >= 0, "slice bounds")
+    if length == 0 then empty
+    else
+      ptr.fold(throw new IllegalArgumentException("null pointer with a nonzero length"))( // scalafix:ok DisableSyntax.throw
+        p => new Slice[Write](p.asInstanceOf[Ptr[Byte]], length) // scalafix:ok DisableSyntax.asInstanceOf
+      )
+
+  extension [P <: Read](s: Slice[P]^)
+    /** A view of the first `n` bytes, with the same permission. Requires `0 <= n <= length`. */
+    def take(n: Int): Slice[P]^{s} =
+      Check(0 <= n && n <= s.length, "take bounds")
+      new Slice[P](s.unsafePtr, n)
+
+    /** A view past the first `n` bytes, with the same permission. Requires `0 <= n <= length`. */
+    def drop(n: Int): Slice[P]^{s} =
+      Check(0 <= n && n <= s.length, "drop bounds")
+      new Slice[P](s.unsafePtr + n, s.length - n)
+
+    /** A view of the bytes `[from, until)`, with the same permission. Requires
+      * `0 <= from <= until <= length`.
+      */
+    def slice(from: Int, until: Int): Slice[P]^{s} =
+      Check(0 <= from && from <= until && until <= s.length, "slice bounds")
+      new Slice[P](s.unsafePtr + from, until - from)
+  end extension
+
+  extension (s: Slice[Read]^)
     /** True when the view spans no bytes. */
     def isEmpty: Boolean = s.length == 0
 
     /** True when the view spans at least one byte. */
     def nonEmpty: Boolean = s.length > 0
 
-    /** A view of the first `n` bytes. Requires `0 <= n <= length`. */
-    def take(n: Int): Slice^{s} =
-      require(0 <= n && n <= s.length, "take bounds")
-      new Slice(s.anchor, s.unsafePtr, n)
-
-    /** A view past the first `n` bytes. Requires `0 <= n <= length`. */
-    def drop(n: Int): Slice^{s} =
-      require(0 <= n && n <= s.length, "drop bounds")
-      new Slice(s.anchor, s.unsafePtr + n, s.length - n)
-
-    /** A view of the byte range `[from, until)`. Requires `0 <= from <= until <= length`. */
-    def slice(from: Int, until: Int): Slice^{s} =
-      require(0 <= from && from <= until && until <= s.length, "slice bounds")
-      new Slice(s.anchor, s.unsafePtr + from, until - from)
-
-    /** Copies the viewed bytes out to a fresh owned array. */
+    /** Copies the viewed bytes out to a fresh array. */
     def toArray: Array[Byte] =
       val out = new Array[Byte](s.length)
       if s.length > 0 then
         val _ = string.memcpy(out.atUnsafe(0), s.unsafePtr, s.length.toUSize)
       out
 
-    /** Copies `min(length, dst.length)` bytes into `dst`, returning the number copied. */
-    def copyInto(dst: Slice^): Int =
+    /** Copies `min(length, dst.length)` bytes into `dst`, returning the number copied. The two
+      * views may overlap.
+      */
+    def copyInto(dst: Slice[Write]^): Int =
       val n = math.min(s.length, dst.length)
       if n > 0 then
-        val _ = string.memmove(dst.unsafePtr, s.unsafePtr, n.toUSize) // memmove: dst may alias src
+        val _ = string.memmove(dst.unsafePtr, s.unsafePtr, n.toUSize)
       n
 
-    /** Overwrites the viewed bytes with zeros in place, for erasing secret material after use.
-      *
-      * Resists dead-store elimination. On Native the bytes are written through a volatile store the
-      * optimiser must keep; on the JVM and Scala.js it is best-effort, as a managed runtime may
-      * retain copies (a relocating GC, register spills) beyond the reach of any in-place erase.
-      */
-    def wipe(): Unit =
-      if s.length > 0 then Wipe.secureZero(s.unsafePtr, s.length.toUSize)
-
-    /** Reads the byte at `i`. Requires `0 <= i < length`. */
+    /** The byte at `i`. Requires `0 <= i < length`. */
     def apply(i: Int): Byte =
-      require(0 <= i && i < s.length, "index out of range")
+      Check(0 <= i && i < s.length, "index out of range")
       s.unsafePtr(i)
 
-    /** Writes `value` as the byte at `i`, enabling `s(i) = value` - the write mirror of [[apply]].
-      * Requires `0 <= i < length`.
+    /** Whether both views span the same bytes, by `memcmp`. Not constant-time: see
+      * [[constantTimeEquals]].
       */
-    def update(i: Int, value: Byte): Unit =
-      require(0 <= i && i < s.length, "index out of range")
-      s.unsafePtr(i) = value
-
-    /** Compares content for equality via `memcmp`. NOT constant-time - use [[constantTimeEquals]]
-      * where comparison timing could leak a secret.
-      */
-    def contentEquals(that: Slice^): Boolean =
+    def contentEquals(that: Slice[Read]^): Boolean =
       s.length == that.length &&
         (s.length == 0 || string.memcmp(s.unsafePtr, that.unsafePtr, s.length.toUSize) == 0)
 
-    /** Compares content for equality in constant time - the timing reveals nothing about where the
-      * bytes differ - for secrets, MACs, or authentication tags where [[contentEquals]] would be a
-      * timing oracle. Views of differing length compare unequal; that check is not itself
-      * constant-time, as lengths are taken to be public.
+    /** Whether both views span the same bytes, in a time that does not depend on where they differ -
+      * for secrets, MACs and authentication tags. Views of different lengths are unequal, and that
+      * check is not constant-time: lengths are taken to be public. The comparison is bundled C
+      * whose accumulator no optimiser can see through, so it holds whichever clang links the
+      * program.
       */
-    def constantTimeEquals(that: Slice^): Boolean =
-      s.length == that.length && ctEquals(s.unsafePtr, that.unsafePtr, s.length)
+    def constantTimeEquals(that: Slice[Read]^): Boolean =
+      s.length == that.length &&
+        (s.length == 0 || Bundled.ctDiff(s.unsafePtr, that.unsafePtr, s.length.toUSize) == 0.toUInt)
 
-    /** Reads a big-endian `Short`, `Int`, or `Long` (per `A`) at `offset`, without sub-slicing; an
-      * out-of-range read raises.
+    /** The index of the first `byte` at or after `from`, or -1 when there is none. Requires
+      * `0 <= from <= length`.
+      */
+    def indexOf(byte: Byte, from: Int): Int =
+      Check(0 <= from && from <= s.length, "index out of range")
+      if from == s.length then -1
+      else
+        val hit = string.memchr(s.unsafePtr + from, byte.toInt & 0xff, (s.length - from).toUSize)
+        if hit == null then -1 else (hit.toLong - s.unsafePtr.toLong).toInt // scalafix:ok DisableSyntax.null
+
+    /** The index of the first `byte`, or -1 when there is none. */
+    def indexOf(byte: Byte): Int = indexOf(byte, 0)
+
+    /** Reads a big-endian `Short`, `Int` or `Long` (per `A`) at `offset`; an out-of-range read
+      * raises.
       */
     inline def readBE[A](offset: Int): A =
       inline erasedValue[A] match
@@ -180,9 +197,21 @@ object Slice:
         case _: Int   => leInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
         case _: Long  => leLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
         case _        => error("Slice.readLE reads a Short, Int, or Long")
+  end extension
 
-    /** Writes `value` - a `Short`, `Int`, or `Long`, per `A` - big-endian at `offset`, without
-      * sub-slicing; an out-of-range write raises. The write-side mirror of [[readBE]].
+  extension (s: Slice[Write]^)
+    /** Writes `value` as the byte at `i`, enabling `s(i) = value`. Requires `0 <= i < length`. */
+    def update(i: Int, value: Byte): Unit =
+      Check(0 <= i && i < s.length, "index out of range")
+      s.unsafePtr(i) = value
+
+    /** Overwrites the viewed bytes with zeros, to erase secret material after use, through a
+      * volatile store the optimiser must keep.
+      */
+    def wipe(): Unit = if s.length > 0 then Bundled.wipe(s.unsafePtr, s.length.toUSize)
+
+    /** Writes `value` - a `Short`, `Int` or `Long`, per `A` - big-endian at `offset`; an
+      * out-of-range write raises.
       */
     inline def writeBE[A](offset: Int, value: A): Unit =
       inline erasedValue[A] match
@@ -200,106 +229,120 @@ object Slice:
         case _        => error("Slice.writeLE writes a Short, Int, or Long")
   end extension
 
-  // No early-out is deliberate: OR-accumulating every byte keeps the timing independent of where the
-  // bytes differ. A short-circuit compare (memcmp) would reintroduce the timing oracle.
-  private def ctEquals(a: Ptr[Byte], b: Ptr[Byte], n: Int): Boolean =
-    @tailrec def go(i: Int, acc: Int): Int =
-      if i >= n then acc else go(i + 1, acc | (a(i) ^ b(i)))
-    go(0, 0) == 0
+  // Every scalar check: `o + width` is never formed, so an offset near Int.MaxValue cannot wrap past it.
+  private inline def within(s: Slice[Read]^, o: Int, width: Int, inline what: String): Unit =
+    Check(o >= 0 && o <= s.length - width, what)
 
-  // Concrete-return scalar readers. `@publicInBinary` so the `inline` readBE/readLE may reference
-  // them from an expanded call site; kept private so the public surface is just readBE/readLE.
-  @publicInBinary private[Slice] def beShort(s: Slice^, o: Int): Short =
-    require(o >= 0 && o + 2 <= s.length, "readBE out of range")
-    val p = s.unsafePtr
-    (((p(o) & 0xff) << 8) | (p(o + 1) & 0xff)).toShort
+  // The concrete readers and writers the inline readBE/readLE/writeBE/writeLE expand to.
+  @publicInBinary private[Slice] def beShort(s: Slice[Read]^, o: Int): Short =
+    within(s, o, 2, "readBE out of range")
+    val b = s.unsafePtr + o
+    (((b(0) & 0xff) << 8) | (b(1) & 0xff)).toShort
 
-  @publicInBinary private[Slice] def beInt(s: Slice^, o: Int): Int =
-    require(o >= 0 && o + 4 <= s.length, "readBE out of range")
-    val p = s.unsafePtr
-    ((p(o) & 0xff) << 24) | ((p(o + 1) & 0xff) << 16) | ((p(o + 2) & 0xff) << 8) | (p(o + 3) & 0xff)
+  @publicInBinary private[Slice] def beInt(s: Slice[Read]^, o: Int): Int =
+    within(s, o, 4, "readBE out of range")
+    val b = s.unsafePtr + o
+    ((b(0) & 0xff) << 24) | ((b(1) & 0xff) << 16) | ((b(2) & 0xff) << 8) | (b(3) & 0xff)
 
-  @publicInBinary private[Slice] def beLong(s: Slice^, o: Int): Long =
-    require(o >= 0 && o + 8 <= s.length, "readBE out of range")
-    val p = s.unsafePtr
-    ((p(o) & 0xffL) << 56) | ((p(o + 1) & 0xffL) << 48) | ((p(o + 2) & 0xffL) << 40) |
-      ((p(o + 3) & 0xffL) << 32) | ((p(o + 4) & 0xffL) << 24) | ((p(o + 5) & 0xffL) << 16) |
-      ((p(o + 6) & 0xffL) << 8) | (p(o + 7) & 0xffL)
+  @publicInBinary private[Slice] def beLong(s: Slice[Read]^, o: Int): Long =
+    within(s, o, 8, "readBE out of range")
+    val b = s.unsafePtr + o
+    ((b(0) & 0xffL) << 56) | ((b(1) & 0xffL) << 48) | ((b(2) & 0xffL) << 40) |
+      ((b(3) & 0xffL) << 32) | ((b(4) & 0xffL) << 24) | ((b(5) & 0xffL) << 16) |
+      ((b(6) & 0xffL) << 8) | (b(7) & 0xffL)
 
-  @publicInBinary private[Slice] def leShort(s: Slice^, o: Int): Short =
-    require(o >= 0 && o + 2 <= s.length, "readLE out of range")
-    val p = s.unsafePtr
-    (((p(o + 1) & 0xff) << 8) | (p(o) & 0xff)).toShort
+  @publicInBinary private[Slice] def leShort(s: Slice[Read]^, o: Int): Short =
+    within(s, o, 2, "readLE out of range")
+    val b = s.unsafePtr + o
+    (((b(1) & 0xff) << 8) | (b(0) & 0xff)).toShort
 
-  @publicInBinary private[Slice] def leInt(s: Slice^, o: Int): Int =
-    require(o >= 0 && o + 4 <= s.length, "readLE out of range")
-    val p = s.unsafePtr
-    ((p(o + 3) & 0xff) << 24) | ((p(o + 2) & 0xff) << 16) | ((p(o + 1) & 0xff) << 8) | (p(o) & 0xff)
+  @publicInBinary private[Slice] def leInt(s: Slice[Read]^, o: Int): Int =
+    within(s, o, 4, "readLE out of range")
+    val b = s.unsafePtr + o
+    ((b(3) & 0xff) << 24) | ((b(2) & 0xff) << 16) | ((b(1) & 0xff) << 8) | (b(0) & 0xff)
 
-  @publicInBinary private[Slice] def leLong(s: Slice^, o: Int): Long =
-    require(o >= 0 && o + 8 <= s.length, "readLE out of range")
-    val p = s.unsafePtr
-    ((p(o + 7) & 0xffL) << 56) | ((p(o + 6) & 0xffL) << 48) | ((p(o + 5) & 0xffL) << 40) |
-      ((p(o + 4) & 0xffL) << 32) | ((p(o + 3) & 0xffL) << 24) | ((p(o + 2) & 0xffL) << 16) |
-      ((p(o + 1) & 0xffL) << 8) | (p(o) & 0xffL)
+  @publicInBinary private[Slice] def leLong(s: Slice[Read]^, o: Int): Long =
+    within(s, o, 8, "readLE out of range")
+    val b = s.unsafePtr + o
+    ((b(7) & 0xffL) << 56) | ((b(6) & 0xffL) << 48) | ((b(5) & 0xffL) << 40) |
+      ((b(4) & 0xffL) << 32) | ((b(3) & 0xffL) << 24) | ((b(2) & 0xffL) << 16) |
+      ((b(1) & 0xffL) << 8) | (b(0) & 0xffL)
 
-  // Concrete scalar writers. `@publicInBinary` so the `inline` writeBE/writeLE may reference them
-  // from an expanded call site; kept private so the public surface is just writeBE/writeLE.
-  @publicInBinary private[Slice] def putBeShort(s: Slice^, o: Int, v: Short): Unit =
-    require(o >= 0 && o + 2 <= s.length, "writeBE out of range")
-    val p = s.unsafePtr
-    p(o) = (v >>> 8).toByte
-    p(o + 1) = v.toByte
+  @publicInBinary private[Slice] def putBeShort(s: Slice[Write]^, o: Int, v: Short): Unit =
+    within(s, o, 2, "writeBE out of range")
+    val b = s.unsafePtr + o
+    b(0) = (v >>> 8).toByte
+    b(1) = v.toByte
 
-  @publicInBinary private[Slice] def putBeInt(s: Slice^, o: Int, v: Int): Unit =
-    require(o >= 0 && o + 4 <= s.length, "writeBE out of range")
-    val p = s.unsafePtr
-    p(o) = (v >>> 24).toByte
-    p(o + 1) = (v >>> 16).toByte
-    p(o + 2) = (v >>> 8).toByte
-    p(o + 3) = v.toByte
+  @publicInBinary private[Slice] def putBeInt(s: Slice[Write]^, o: Int, v: Int): Unit =
+    within(s, o, 4, "writeBE out of range")
+    val b = s.unsafePtr + o
+    b(0) = (v >>> 24).toByte
+    b(1) = (v >>> 16).toByte
+    b(2) = (v >>> 8).toByte
+    b(3) = v.toByte
 
-  @publicInBinary private[Slice] def putBeLong(s: Slice^, o: Int, v: Long): Unit =
-    require(o >= 0 && o + 8 <= s.length, "writeBE out of range")
-    val p = s.unsafePtr
-    p(o) = (v >>> 56).toByte
-    p(o + 1) = (v >>> 48).toByte
-    p(o + 2) = (v >>> 40).toByte
-    p(o + 3) = (v >>> 32).toByte
-    p(o + 4) = (v >>> 24).toByte
-    p(o + 5) = (v >>> 16).toByte
-    p(o + 6) = (v >>> 8).toByte
-    p(o + 7) = v.toByte
+  @publicInBinary private[Slice] def putBeLong(s: Slice[Write]^, o: Int, v: Long): Unit =
+    within(s, o, 8, "writeBE out of range")
+    val b = s.unsafePtr + o
+    b(0) = (v >>> 56).toByte
+    b(1) = (v >>> 48).toByte
+    b(2) = (v >>> 40).toByte
+    b(3) = (v >>> 32).toByte
+    b(4) = (v >>> 24).toByte
+    b(5) = (v >>> 16).toByte
+    b(6) = (v >>> 8).toByte
+    b(7) = v.toByte
+  end putBeLong
 
-  @publicInBinary private[Slice] def putLeShort(s: Slice^, o: Int, v: Short): Unit =
-    require(o >= 0 && o + 2 <= s.length, "writeLE out of range")
-    val p = s.unsafePtr
-    p(o) = v.toByte
-    p(o + 1) = (v >>> 8).toByte
+  @publicInBinary private[Slice] def putLeShort(s: Slice[Write]^, o: Int, v: Short): Unit =
+    within(s, o, 2, "writeLE out of range")
+    val b = s.unsafePtr + o
+    b(0) = v.toByte
+    b(1) = (v >>> 8).toByte
 
-  @publicInBinary private[Slice] def putLeInt(s: Slice^, o: Int, v: Int): Unit =
-    require(o >= 0 && o + 4 <= s.length, "writeLE out of range")
-    val p = s.unsafePtr
-    p(o) = v.toByte
-    p(o + 1) = (v >>> 8).toByte
-    p(o + 2) = (v >>> 16).toByte
-    p(o + 3) = (v >>> 24).toByte
+  @publicInBinary private[Slice] def putLeInt(s: Slice[Write]^, o: Int, v: Int): Unit =
+    within(s, o, 4, "writeLE out of range")
+    val b = s.unsafePtr + o
+    b(0) = v.toByte
+    b(1) = (v >>> 8).toByte
+    b(2) = (v >>> 16).toByte
+    b(3) = (v >>> 24).toByte
 
-  @publicInBinary private[Slice] def putLeLong(s: Slice^, o: Int, v: Long): Unit =
-    require(o >= 0 && o + 8 <= s.length, "writeLE out of range")
-    val p = s.unsafePtr
-    p(o) = v.toByte
-    p(o + 1) = (v >>> 8).toByte
-    p(o + 2) = (v >>> 16).toByte
-    p(o + 3) = (v >>> 24).toByte
-    p(o + 4) = (v >>> 32).toByte
-    p(o + 5) = (v >>> 40).toByte
-    p(o + 6) = (v >>> 48).toByte
-    p(o + 7) = (v >>> 56).toByte
+  @publicInBinary private[Slice] def putLeLong(s: Slice[Write]^, o: Int, v: Long): Unit =
+    within(s, o, 8, "writeLE out of range")
+    val b = s.unsafePtr + o
+    b(0) = v.toByte
+    b(1) = (v >>> 8).toByte
+    b(2) = (v >>> 16).toByte
+    b(3) = (v >>> 24).toByte
+    b(4) = (v >>> 32).toByte
+    b(5) = (v >>> 40).toByte
+    b(6) = (v >>> 48).toByte
+    b(7) = (v >>> 56).toByte
+  end putLeLong
+
+  // The platform seam `codec.UTF8` reads and writes through: unchecked byte access, and a `String` built
+  // straight from the viewed memory.
+  private[boilerplate] inline def byteAt(s: Slice[Read]^, i: Int): Int = s.unsafePtr(i) & 0xff
+
+  private[boilerplate] inline def putAt(s: Slice[Write]^, i: Int, b: Int): Unit = s.unsafePtr(i) = b.toByte
+
+  private[boilerplate] def decodeString(s: Slice[Read]^): String =
+    if s.length == 0 then "" else fromCStringSlice(s.unsafePtr, s.length.toUSize, StandardCharsets.UTF_8)
+
+  private[boilerplate] def decodeString(s: Slice[Read]^, from: Int, until: Int): String =
+    if until == from then "" else fromCStringSlice(s.unsafePtr + from, (until - from).toUSize, StandardCharsets.UTF_8)
+
+  // A C NULL reaches Scala as a null reference, so a null pointer is tested by reference.
+  private given ptrNull: CanEqual[Ptr[?], Null] = CanEqual.derived
 end Slice
 
-// Scala Native has no volatile store to a raw pointer, so a dead-store-resistant erase lives in
-// bundled C (resources/scala-native/boilerplate_slice_wipe.c).
-@extern private[boilerplate] object Wipe:
+// Scala Native has no volatile store or value barrier, so the erase and the constant-time comparison are
+// bundled C (resources/scala-native/boilerplate_slice.c).
+@extern private[boilerplate] object Bundled:
+  @name("scalanative_boilerplate_ct_diff")
+  def ctDiff(a: Ptr[Byte], b: Ptr[Byte], n: CSize): UInt = extern
+
   @name("scalanative_boilerplate_wipe")
-  def secureZero(buffer: Ptr[Byte], length: CSize): Unit = extern
+  def wipe(buffer: Ptr[Byte], length: CSize): Unit = extern

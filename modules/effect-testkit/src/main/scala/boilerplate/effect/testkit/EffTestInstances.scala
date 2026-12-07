@@ -31,8 +31,10 @@ import org.scalacheck.util.Pretty
 import boilerplate.ErrorTest
 import boilerplate.effect.Eff
 
-// The typed error rides `IO`'s channel, so `Eq`/`Cogen` reify it to an `Either` via `either`
-// (needing an `ErrorTest[E]`, derived for the concrete law error) before comparing.
+/** cats-effect's test instances, extended to [[boilerplate.effect.Eff Eff]] for discipline's laws.
+  * Equality, `Cogen` and printing run an effect under the `Ticker` and compare its reified
+  * `Either`, so each takes an `ErrorTest` for the law's concrete error.
+  */
 trait EffTestInstances extends CatsEffectTestInstances with EffGenerators:
 
   given eqEff: [E <: Throwable: Eq, A: Eq] => (Ticker, ErrorTest[E]) => Eq[Eff[E, A]] =
@@ -47,9 +49,12 @@ trait EffTestInstances extends CatsEffectTestInstances with EffGenerators:
   given isomorphismsEff: [E <: Throwable] => Isomorphisms[Eff.Of[E]] =
     Isomorphisms.invariant[Eff.Of[E]]
 
-  // Passes only when the effect completes successfully with `Right(true)`.
+  /** A property that holds only when the effect completes with `true` under the `Ticker`; a typed
+    * failure, a defect, cancellation or no completion fails it.
+    */
   given effBooleanToProp: [E <: Throwable] => (Ticker, ErrorTest[E]) => Conversion[Eff[E, Boolean], Prop] =
     eff => Prop(unsafeRun(eff.either.absolve).fold(false, _ => false, _.fold(false)(_.fold(_ => false, identity))))
 end EffTestInstances
 
+/** The instances, for `import boilerplate.effect.testkit.EffTestInstances.given`. */
 object EffTestInstances extends EffTestInstances

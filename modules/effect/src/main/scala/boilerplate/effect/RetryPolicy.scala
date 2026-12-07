@@ -23,34 +23,39 @@ package boilerplate.effect
 import scala.concurrent.duration.Duration
 import scala.concurrent.duration.FiniteDuration
 
+import boilerplate.Check
+
 /** Declarative retry pacing, interpreted by the policy-driven
   * [[boilerplate.effect.Eff$ Eff]]`.retry` overloads.
   *
-  * A policy describes only HOW attempts are paced and bounded; WHICH typed errors are worth
+  * A policy describes only how attempts are paced and bounded; which typed errors are worth
   * retrying is supplied at the interpretation site, so one policy value is shareable across
   * differently-typed effects. All bounds are optional and independent:
-  *   - `maxAttempts` bounds TOTAL executions, the first included; `n <= 1` means a single run.
+  *   - `maxAttempts` bounds total executions, the first included; `n <= 1` means a single run.
   *     `None` retries indefinitely - bound at least one of attempts or cumulative delay unless
   *     unbounded retrying is intended.
   *   - `maxDelay` caps each individual delay after the backoff computes it.
-  *   - `maxCumulativeDelay` budgets total time SPENT SLEEPING (not wall-clock time of the attempts
+  *   - `maxCumulativeDelay` budgets total time spent sleeping (not wall-clock time of the attempts
   *     themselves): retrying stops - the error propagates - rather than sleep beyond the budget.
+  *   - `resetAfter` starts the schedule over after an attempt that ran at least that long before
+  *     failing - attempt 1, the first delay, a fresh budget - so a long-running worker is restarted
+  *     after each healthy run, while a crash loop still backs off and stops at its bounds.
   *
   * Construct via the companion (`constant`, `exponential`, `fullJitter`, `decorrelated`) and refine
-  * with `withMaxAttempts`, `withMaxDelay`, and `withMaxCumulativeDelay`.
+  * with `withMaxAttempts`, `withMaxDelay`, `withMaxCumulativeDelay` and `withResetAfter`.
   */
 final case class RetryPolicy(
   backoff: RetryPolicy.Backoff,
   maxAttempts: Option[Int],
   maxDelay: Option[FiniteDuration],
-  maxCumulativeDelay: Option[FiniteDuration]
+  maxCumulativeDelay: Option[FiniteDuration],
+  resetAfter: Option[FiniteDuration]
 ) derives CanEqual
 
 object RetryPolicy:
 
-  /** Delay strategy for the retry following attempt `n` (1-based). Jitter is not an orthogonal flag
-    * because decorrelated jitter replaces the exponential series rather than decorating it; each
-    * case is therefore a complete strategy and no invalid combination is representable.
+  /** The delay before the retry that follows attempt `n` (1-based). Each case is a whole strategy,
+    * jitter included.
     */
   enum Backoff derives CanEqual:
     /** The same delay before every retry. */
@@ -73,8 +78,8 @@ object RetryPolicy:
 
   /** A policy with the same delay before every retry and no bounds. */
   def constant(delay: FiniteDuration): RetryPolicy =
-    require(delay >= Duration.Zero, "delay must be non-negative")
-    RetryPolicy(Backoff.Constant(delay), None, None, None)
+    Check(delay >= Duration.Zero, "delay must be non-negative")
+    RetryPolicy(Backoff.Constant(delay), None, None, None, None)
 
   /** As
     * [[exponential(initial:scala\.concurrent\.duration\.FiniteDuration,factor:Double)* exponential]]
@@ -86,9 +91,9 @@ object RetryPolicy:
     * refined.
     */
   def exponential(initial: FiniteDuration, factor: Double): RetryPolicy =
-    require(initial >= Duration.Zero, "initial must be non-negative")
-    require(factor > 0, "factor must be positive")
-    RetryPolicy(Backoff.Exponential(initial, factor), None, None, None)
+    Check(initial >= Duration.Zero, "initial must be non-negative")
+    Check(factor > 0, "factor must be positive")
+    RetryPolicy(Backoff.Exponential(initial, factor), None, None, None, None)
 
   /** As
     * [[fullJitter(initial:scala\.concurrent\.duration\.FiniteDuration,factor:Double)* fullJitter]]
@@ -100,9 +105,9 @@ object RetryPolicy:
     * refined.
     */
   def fullJitter(initial: FiniteDuration, factor: Double): RetryPolicy =
-    require(initial >= Duration.Zero, "initial must be non-negative")
-    require(factor > 0, "factor must be positive")
-    RetryPolicy(Backoff.FullJitter(initial, factor), None, None, None)
+    Check(initial >= Duration.Zero, "initial must be non-negative")
+    Check(factor > 0, "factor must be positive")
+    RetryPolicy(Backoff.FullJitter(initial, factor), None, None, None, None)
 
   /** As
     * [[decorrelated(base:scala\.concurrent\.duration\.FiniteDuration,factor:Double)* decorrelated]]
@@ -114,9 +119,9 @@ object RetryPolicy:
     * unbounded until refined.
     */
   def decorrelated(base: FiniteDuration, factor: Double): RetryPolicy =
-    require(base >= Duration.Zero, "base must be non-negative")
-    require(factor > 0, "factor must be positive")
-    RetryPolicy(Backoff.Decorrelated(base, factor), None, None, None)
+    Check(base >= Duration.Zero, "base must be non-negative")
+    Check(factor > 0, "factor must be positive")
+    RetryPolicy(Backoff.Decorrelated(base, factor), None, None, None, None)
 
   extension (self: RetryPolicy)
     /** Bounds total executions, the first included; `n <= 1` means a single run. */
@@ -124,12 +129,17 @@ object RetryPolicy:
 
     /** Caps each individual delay. */
     def withMaxDelay(d: FiniteDuration): RetryPolicy =
-      require(d >= Duration.Zero, "maxDelay must be non-negative")
+      Check(d >= Duration.Zero, "maxDelay must be non-negative")
       self.copy(maxDelay = Some(d))
 
     /** Budgets total sleeping time; retrying stops rather than sleep beyond it. */
     def withMaxCumulativeDelay(d: FiniteDuration): RetryPolicy =
-      require(d >= Duration.Zero, "maxCumulativeDelay must be non-negative")
+      Check(d >= Duration.Zero, "maxCumulativeDelay must be non-negative")
       self.copy(maxCumulativeDelay = Some(d))
+
+    /** Starts the schedule over after an attempt that ran at least `d` before failing. */
+    def withResetAfter(d: FiniteDuration): RetryPolicy =
+      Check(d > Duration.Zero, "resetAfter must be positive")
+      self.copy(resetAfter = Some(d))
   end extension
 end RetryPolicy

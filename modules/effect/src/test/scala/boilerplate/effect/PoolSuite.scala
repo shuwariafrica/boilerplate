@@ -152,7 +152,7 @@ class PoolSuite extends CatsEffectSuite:
       for
         f <- Factory.make
         events <- IO.ref(List.empty[Event])
-        r <- Pool(f.create, Config(2).withObserver(e => events.update(e :: _)), c => Eff.succeed(c.id != 1))
+        r <- Pool(f.create, Config(2).withObserver(e => events.update(e :: _)), Pool.Hooks.healthy(c => Eff.succeed(c.id != 1)))
                .use(p => p.lease.use(a => IO.pure(a.id)).absolve.flatMap(first => p.lease.use(a => IO.pure((first, a.id))).absolve))
                .absolve
         c <- f.counts
@@ -238,7 +238,7 @@ class PoolSuite extends CatsEffectSuite:
         outcome <- escaped.lease.use(a => IO.pure(a.id)).absolve.attempt
       yield assert(
         outcome.left.exists(_.isInstanceOf[IllegalStateException]), // scalafix:ok DisableSyntax.isInstanceOf
-        s"expected a closed-pool defect, got: $outcome"
+        s"expected a closed-pool defect, got: ${outcome.toString}"
       )
     }
 
@@ -290,18 +290,25 @@ class PoolSuite extends CatsEffectSuite:
   test("Config's only door is the validated one - the raw constructor and copy are out of reach"):
     assert(scala.compiletime.testing.typeChecks("boilerplate.effect.Pool.Config(1)"))
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "boilerplate.effect.Pool.Config(0, boilerplate.effect.Pool.Exhaustion.Fail, None, (_: boilerplate.effect.Pool.Event) => cats.effect.IO.unit)"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "boilerplate.effect.Pool.Config(0, boilerplate.effect.Pool.Exhaustion.Fail, None, (_: boilerplate.effect.Pool.Event) => cats.effect.IO.unit)"
+        )
+        .exists(_.message.contains("(Int, boilerplate.effect.Pool.Exhaustion, None.type,"))
     )
-    assert(!scala.compiletime.testing.typeChecks("boilerplate.effect.Pool.Config(1).copy(capacity = 0)"))
+    assert(
+      scala.compiletime.testing
+        .typeCheckErrors("boilerplate.effect.Pool.Config(1).copy(capacity = 0)")
+        .exists(_.message.contains("private method copy can only be accessed from class Config"))
+    )
 
   test("a pooled value is a reference - a primitive element type is refused with the bound"):
     val errors = scala.compiletime.testing.typeCheckErrors(
       "val p: boilerplate.effect.Pool[boilerplate.effect.ConnError, Int] = ???"
     )
-    assert(errors.nonEmpty)
-    assert(errors.exists(_.message.contains("AnyRef")), errors.map(_.message).mkString("; "))
+    assert(errors.exists(_.message.contains("Type argument Int does not conform to upper bound AnyRef")),
+           errors.map(_.message).mkString("; ")
+    )
     assert(
       scala.compiletime.testing.typeChecks("val p: boilerplate.effect.Pool[boilerplate.effect.ConnError, boilerplate.effect.Handle] = ???")
     )
@@ -336,8 +343,141 @@ class PoolSuite extends CatsEffectSuite:
       )
     )
     assert(
-      !scala.compiletime.testing.typeChecks(
-        "def f(p: boilerplate.effect.Pool[boilerplate.effect.ConnError, boilerplate.effect.Conn]): boilerplate.effect.EffResource[boilerplate.effect.ConnError, boilerplate.effect.Conn] = p.lease"
-      )
+      scala.compiletime.testing
+        .typeCheckErrors(
+          "def f(p: boilerplate.effect.Pool[boilerplate.effect.ConnError, boilerplate.effect.Conn]): boilerplate.effect.EffResource[boilerplate.effect.ConnError, boilerplate.effect.Conn] = p.lease"
+        )
+        .exists(_.message.contains("boilerplate.effect.ConnError | boilerplate.effect.Pool.Exhausted,"))
     )
+
+  // A pool of one whose reset records each entry it resets, takes a second of virtual time, and refuses
+  // while `refuse` holds.
+  private def resetting(f: Factory, resets: Ref[IO, List[Int]], refuse: Ref[IO, Boolean], events: Ref[IO, List[Event]]) =
+    Pool(
+      f.create,
+      Config(1).withExhaustion(Exhaustion.Wait(1.hour)).withObserver(e => events.update(e :: _)),
+      Pool.Hooks.reset(c => (resets.update(c.id :: _) *> IO.sleep(1.second) *> refuse.get.map(!_)): UEff[Boolean])
+    )
+
+  test("reset runs as an entry comes back after success, a typed failure and cancellation"):
+    run {
+      for
+        f <- Factory.make
+        resets <- IO.ref(List.empty[Int])
+        refuse <- IO.ref(false)
+        events <- IO.ref(List.empty[Event])
+        seen <- resetting(f, resets, refuse, events).absolve.use { p =>
+                  for
+                    _ <- p.lease.use(c => IO.pure(c.id)).absolve
+                    afterSuccess <- resets.get
+                    _ <- p.lease.use(_ => IO.raiseError[Int](ConnError("use failed"))).absolve.attempt
+                    afterFailure <- resets.get
+                    fiber <- p.lease.use(_ => IO.never[Int]).absolve.start
+                    _ <- IO.sleep(1.second)
+                    _ <- fiber.cancel
+                    afterCancel <- resets.get
+                  yield (afterSuccess, afterFailure, afterCancel)
+                }
+      yield assertEquals(seen, (List(1), List(1, 1), List(1, 1, 1)))
+    }
+
+  test("a waiting lease receives the entry only once its reset has finished"):
+    run {
+      for
+        f <- Factory.make
+        resets <- IO.ref(List.empty[Int])
+        refuse <- IO.ref(false)
+        events <- IO.ref(List.empty[Event])
+        waited <- resetting(f, resets, refuse, events).absolve.use { p =>
+                    for
+                      holder <- p.lease.use(_ => IO.sleep(5.seconds)).absolve.start
+                      _ <- IO.sleep(1.second)
+                      started <- IO.monotonic
+                      received <- p.lease.use(_ => IO.monotonic).absolve
+                      _ <- holder.join
+                    yield received - started
+                  }
+      // 4 s of the holder's use remain, then its 1 s reset.
+      yield assertEquals(waited, 5.seconds)
+    }
+
+  test("an entry whose reset is running when the pool closes is destroyed as Closed, not kept"):
+    run {
+      for
+        f <- Factory.make
+        resets <- IO.ref(List.empty[Int])
+        refuse <- IO.ref(false)
+        events <- IO.ref(List.empty[Event])
+        allocated <- resetting(f, resets, refuse, events).absolve.allocated
+        (p, close) = allocated
+        lease <- p.lease.use(_ => IO.unit).absolve.start
+        // The lease returns at once and its reset takes a second; the pool closes half-way through it.
+        _ <- IO.sleep(500.millis) *> close *> lease.joinWithNever
+        seen <- events.get
+        c <- f.counts
+      yield
+        assertEquals(c, (1, 1))
+        assert(seen.contains(Event.Destroyed(Reason.Closed)), seen)
+        assert(!seen.contains(Event.Returned), seen)
+    }
+
+  test("a refused reset destroys the entry, and the next lease builds another"):
+    run {
+      for
+        f <- Factory.make
+        resets <- IO.ref(List.empty[Int])
+        refuse <- IO.ref(true)
+        events <- IO.ref(List.empty[Event])
+        next <- resetting(f, resets, refuse, events).absolve.use { p =>
+                  p.lease.use(_ => IO.unit).absolve *> refuse.set(false) *> p.lease.use(c => IO.pure(c.id)).absolve
+                }
+        seen <- events.get
+        c <- f.counts
+      yield
+        assertEquals(next, 2)
+        assert(seen.contains(Event.Destroyed(Reason.Unreset)))
+        assertEquals(c, (2, 2))
+    }
+
+  test("a reset that raises destroys the entry, and the defect propagates from the releasing lease"):
+    run {
+      for
+        f <- Factory.make
+        events <- IO.ref(List.empty[Event])
+        hooks = Pool.Hooks.reset[Conn](_ => IO.raiseError(new IllegalStateException("reset failed")): UEff[Boolean])
+        outcome <- Pool(f.create, Config(1).withObserver(e => events.update(e :: _)), hooks).absolve.use { p =>
+                     p.lease.use(_ => IO.unit).absolve.attempt
+                   }
+        seen <- events.get
+      yield
+        assertEquals(outcome.left.map(_.getMessage), Left("reset failed"))
+        assert(seen.contains(Event.Destroyed(Reason.Unreset)))
+    }
+
+  test("an invalidated entry is destroyed without a reset"):
+    run {
+      for
+        f <- Factory.make
+        resets <- IO.ref(List.empty[Int])
+        refuse <- IO.ref(false)
+        events <- IO.ref(List.empty[Event])
+        _ <- resetting(f, resets, refuse, events).absolve.use(p => p.lease.use(c => p.invalidate(c)).absolve)
+        seen <- resets.get
+      yield assertEquals(seen, Nil)
+    }
+
+  test("hooks combine: health is checked before a lease and reset runs on return"):
+    run {
+      for
+        f <- Factory.make
+        checked <- IO.ref(0)
+        resets <- IO.ref(0)
+        hooks = Pool.Hooks
+                  .healthy[Conn](_ => checked.update(_ + 1).as(true): UEff[Boolean])
+                  .withReset(_ => resets.update(_ + 1).as(true): UEff[Boolean])
+        _ <- Pool(f.create, Config(1), hooks).absolve.use(p => p.lease.use(_ => IO.unit).absolve *> p.lease.use(_ => IO.unit).absolve)
+        counts <- checked.get.flatMap(h => resets.get.map(r => (h, r)))
+      // The first lease builds the entry, so only the second checks an idle one.
+      yield assertEquals(counts, (1, 2))
+    }
 end PoolSuite

@@ -23,7 +23,7 @@ package boilerplate
 import scala.language.experimental.captureChecking
 import scala.scalanative.unsafe.*
 
-// The opted-in caller. Escape rejection is asserted by the build's `checkCaptureEscapes` - see
+// The opted-in caller. Escape rejection is asserted by the build's `checkCompileFixtures` - see
 // SecretBorrowSuite for why `typeCheckErrors` cannot express a capture-checking negative.
 class SliceBorrowSuite extends munit.FunSuite:
   test("a borrow that copies out rather than retaining the view compiles under capture checking"):

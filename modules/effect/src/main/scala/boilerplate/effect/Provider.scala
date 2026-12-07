@@ -20,6 +20,7 @@
  */
 package boilerplate.effect
 
+import scala.annotation.publicInBinary
 import scala.annotation.tailrec
 import scala.quoted.Expr
 import scala.quoted.Quotes
@@ -34,12 +35,9 @@ import scala.quoted.quotes
   * construct through the companion's `apply`, which takes either a dependency-free resource or a
   * function of up to eight dependencies. Publishing a provider at a wider service type is a
   * covariant ascription, `A` being covariant.
-  *
-  * Refer to [[boilerplate.effect.Provider$ Provider]] for construction and wiring.
   */
 final class Provider[R <: Tuple, +E <: Throwable, +A] private (val build: R => EffResource[E, A])
 
-/** Provides construction and compile-time wiring for [[boilerplate.effect.Provider Provider]]. */
 object Provider:
   /** A provider with no dependencies. */
   def apply[E <: Throwable, A](resource: EffResource[E, A]): Provider[EmptyTuple, E, A] =
@@ -107,7 +105,8 @@ object Provider:
   transparent inline def wire[Target](inline providers: Provider[?, ?, ?]*): EffResource[Throwable, Target] =
     ${ wireImpl[Target]('providers) }
 
-  private def wireImpl[Target: Type](providers: Expr[Seq[Provider[?, ?, ?]]])(using Quotes): Expr[EffResource[Throwable, Target]] =
+  @publicInBinary private[Provider] def wireImpl[Target: Type](providers: Expr[Seq[Provider[?, ?, ?]]])(using
+    Quotes): Expr[EffResource[Throwable, Target]] =
     import quotes.reflect.*
 
     val target = TypeRepr.of[Target].dealias
@@ -162,7 +161,7 @@ object Provider:
               " - remove one, or ascribe their outputs to distinct services"
         }
 
-    // Requirements are matched on the EXACT declared type; a provider published at a subtype is
+    // Requirements are matched on the exact declared type; a provider published at a subtype is
     // therefore not a match, and the note names the ascription that would make it one.
     def subtypeNotes(required: TypeRepr): List[String] =
       nodes.filter(n => n.output <:< required && !(n.output =:= required)).map { n =>

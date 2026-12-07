@@ -38,7 +38,7 @@ class SecretSuite extends CatsEffectSuite:
     secret
       .useEff(_ => IO(secret.destroy()).attempt)
       .absolve
-      .map(outcome => assert(outcome.left.exists(_.getMessage == "secret is in use"), s"destroy was not blocked: $outcome"))
+      .map(outcome => assert(outcome.left.exists(_.getMessage == "secret is in use"), s"destroy was not blocked: ${outcome.toString}"))
 
   test("useEff releases the read guard once the effect completes"):
     val secret = filled(1, 2)
@@ -65,7 +65,7 @@ class SecretSuite extends CatsEffectSuite:
       .useEff(view => IO.pure(view(0)))
       .absolve
       .attempt
-      .map(r => assert(r.left.exists(_.getMessage == "secret already destroyed"), s"expected a raise, got $r"))
+      .map(r => assert(r.left.exists(_.getMessage == "secret already destroyed"), s"expected a raise, got ${r.toString}"))
 
   test("scoped destroys the secret on release after a successful use"):
     for
@@ -94,6 +94,6 @@ class SecretSuite extends CatsEffectSuite:
       _ <- fiber.cancel
       secret <- captured.get
       raised <- IO(secret.map(_.use(_ => 0))).attempt
-    yield assert(raised.left.exists(_.getMessage == "secret already destroyed"), s"secret survived cancellation: $raised")
+    yield assert(raised.left.exists(_.getMessage == "secret already destroyed"), s"secret survived cancellation: ${raised.toString}")
 
 end SecretSuite

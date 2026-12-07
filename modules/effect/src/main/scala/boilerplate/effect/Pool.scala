@@ -29,6 +29,7 @@ import cats.effect.kernel.Resource
 import cats.effect.std.Semaphore
 import cats.syntax.foldable.*
 
+import boilerplate.Check
 import boilerplate.TypedError
 
 /** A bounded pool of `A`s built by `create`. A lease hands out an idle entry or builds a new one
@@ -41,18 +42,15 @@ import boilerplate.TypedError
   *
   * A pooled value is a reference: entries are tracked by identity, so an opaque handle type over a
   * reference declares `<: AnyRef` to be poolable.
-  *
-  * Refer to [[boilerplate.effect.Pool$ Pool]] for construction, leasing, and observation.
   */
 final class Pool[E <: Throwable, A <: AnyRef] private[effect] (
   private[effect] val config: Pool.Config,
   private[effect] val permits: Semaphore[IO],
   private[effect] val state: Ref[IO, Pool.State[A]],
   private[effect] val create: EffResource[E, A],
-  private[effect] val healthy: A => UEff[Boolean]
+  private[effect] val hooks: Pool.Hooks[A]
 )
 
-/** Provides construction, leasing, and observation for [[boilerplate.effect.Pool Pool]]. */
 object Pool:
   /** A lease found no entry free: raised at once under [[Exhaustion.Fail Fail]], at the deadline
     * under [[Exhaustion.Wait Wait]].
@@ -98,18 +96,47 @@ object Pool:
 
     /** The pool's own scope ended, so the entry was destroyed instead of kept. */
     case Closed
+
+    /** The reset hook refused the returning entry, or raised. */
+    case Unreset
   end Reason
+
+  /** What a pool checks of its entries: `healthy` on an idle entry before lending it, and `reset`
+    * on an entry coming back, before any waiting lease can receive it - `false` from either
+    * destroys the entry. A reset that raises destroys the entry too, and the defect propagates from
+    * the releasing lease.
+    */
+  final case class Hooks[A](healthy: A => UEff[Boolean], reset: A => UEff[Boolean])
+
+  object Hooks:
+    /** Checks nothing. */
+    def none[A]: Hooks[A] = Hooks(_ => Eff.succeed(true), _ => Eff.succeed(true))
+
+    /** Checks an idle entry's health before lending it. */
+    def healthy[A](f: A => UEff[Boolean]): Hooks[A] = Hooks(f, _ => Eff.succeed(true))
+
+    /** Resets an entry as it comes back: a statement's `sqlite3_reset` and
+      * `sqlite3_clear_bindings`, a context's `llama_memory_clear`.
+      */
+    def reset[A](f: A => UEff[Boolean]): Hooks[A] = Hooks(_ => Eff.succeed(true), f)
+
+    extension [A](h: Hooks[A])
+      /** The same hooks, checking health with `f`. */
+      def withHealthy(f: A => UEff[Boolean]): Hooks[A] = h.copy(healthy = f)
+
+      /** The same hooks, resetting with `f`. */
+      def withReset(f: A => UEff[Boolean]): Hooks[A] = h.copy(reset = f)
+  end Hooks
 
   /** A pool's settings; build with `Config(capacity)` and refine through the `with` methods. */
   final case class Config private (capacity: Int, exhaustion: Exhaustion, idleTimeout: Option[FiniteDuration], observer: Event => IO[Unit])
 
-  /** Provides the constructor and the refinements for [[boilerplate.effect.Pool.Config Config]]. */
   object Config:
     /** A pool of `capacity` entries that fails rather than waits, keeps idle entries indefinitely,
       * and observes nothing. A non-positive `capacity` is a programmer error and raises.
       */
     def apply(capacity: Int): Config =
-      require(capacity > 0, "capacity must be positive")
+      Check(capacity > 0, "capacity must be positive")
       Config(capacity, Exhaustion.Fail, None, _ => IO.unit)
 
     extension (c: Config)
@@ -137,21 +164,22 @@ object Pool:
     * an entry still lent is destroyed when its lease releases it.
     */
   def apply[E <: Throwable, A <: AnyRef](create: EffResource[E, A], config: Config): EffResource[Nothing, Pool[E, A]] =
-    apply(create, config, _ => Eff.succeed(true))
+    apply(create, config, Hooks.none[A])
 
-  /** As the two-argument form, checking `healthy` on an idle entry before lending it: an entry that
-    * reports `false` is destroyed and the lease moves on to the next, or builds one.
+  /** As the two-argument form, with `hooks` checking idle entries before a lease and resetting
+    * entries as they come back. An idle entry whose health check reports `false` is destroyed and
+    * the lease moves on to the next, or builds one.
     */
   def apply[E <: Throwable, A <: AnyRef](
     create: EffResource[E, A],
     config: Config,
-    healthy: A => UEff[Boolean]
+    hooks: Hooks[A]
   ): EffResource[Nothing, Pool[E, A]] =
     Resource.make(
       for
         permits <- Semaphore[IO](config.capacity.toLong)
         state <- IO.ref(State[A](Nil, Nil, Nil, closed = false))
-      yield new Pool(config, permits, state, create, healthy)
+      yield new Pool(config, permits, state, create, hooks)
     )(p => close(p))
 
   private def close[E <: Throwable, A <: AnyRef](p: Pool[E, A]): IO[Unit] =
@@ -207,7 +235,7 @@ object Pool:
   private def obtain[E <: Throwable, A <: AnyRef](p: Pool[E, A]): IO[Entry[A]] =
     IO.monotonic.flatMap { now =>
       p.state
-        .modify { s =>
+        .modify[Either[IllegalStateException, Option[Entry[A]]]] { s =>
           if s.closed then (s, Left(new IllegalStateException("pool is closed")))
           else
             s.idle match
@@ -220,7 +248,7 @@ object Pool:
             val expired = p.config.idleTimeout.exists(t => now - e.idleSince > t)
             if expired then destroy(p, e, Reason.Expired) *> obtain(p)
             else
-              p.healthy(e.value).absolve.flatMap { ok =>
+              p.hooks.healthy(e.value).absolve.flatMap { ok =>
                 if ok then lend(p, e, idle = true) else destroy(p, e, Reason.Unhealthy) *> obtain(p)
               }
           case Right(None) =>
@@ -233,21 +261,43 @@ object Pool:
   private def lend[E <: Throwable, A <: AnyRef](p: Pool[E, A], e: Entry[A], idle: Boolean): IO[Entry[A]] =
     p.state.update(s => s.copy(inUse = e :: s.inUse)) *> p.config.observer(Event.Leased(idle)).as(e)
 
+  // An entry comes back: destroyed when the pool closed or it was invalidated; otherwise reset, and kept
+  // only when the reset says so - all before the permit returns, so no waiter receives an entry not yet
+  // reset.
   private def giveBack[E <: Throwable, A <: AnyRef](p: Pool[E, A], e: Entry[A], @scala.annotation.unused ec: Resource.ExitCase): IO[Unit] =
-    IO.monotonic.flatMap { now =>
-      p.state
-        .modify { s =>
-          val invalid = s.invalidated.exists(_ eq e.value)
-          val remaining = s.inUse.filterNot(_ eq e)
-          val cleared = s.invalidated.filterNot(_ eq e.value)
-          if s.closed then (s.copy(inUse = remaining, invalidated = cleared), Some(Reason.Closed))
-          else if invalid then (s.copy(inUse = remaining, invalidated = cleared), Some(Reason.Invalidated))
-          else (s.copy(inUse = remaining, idle = e.copy(idleSince = now) :: s.idle, invalidated = cleared), None)
-        }
-        .flatMap {
-          case Some(reason) => destroy(p, e, reason)
-          case None         => p.config.observer(Event.Returned)
-        }
-        .guarantee(p.permits.release)
-    }
+    val decide: IO[Option[Reason]] =
+      p.state.modify[Option[Reason]] { s =>
+        val invalid = s.invalidated.exists(_ eq e.value)
+        val cleared = s.invalidated.filterNot(_ eq e.value)
+        val remaining = s.inUse.filterNot(_ eq e)
+        if s.closed then (s.copy(inUse = remaining, invalidated = cleared), Some(Reason.Closed))
+        else if invalid then (s.copy(inUse = remaining, invalidated = cleared), Some(Reason.Invalidated))
+        else (s.copy(invalidated = cleared), None)
+      }
+    val unlend: IO[Unit] = p.state.update(s => s.copy(inUse = s.inUse.filterNot(_ eq e)))
+    val keep: IO[Unit] =
+      p.hooks.reset(e.value).absolve.attempt.flatMap {
+        case Right(true) =>
+          IO.monotonic
+            .flatMap { now =>
+              p.state.modify[Option[Reason]] { s =>
+                val remaining = s.inUse.filterNot(_ eq e)
+                if s.closed then (s.copy(inUse = remaining), Some(Reason.Closed))
+                else (s.copy(inUse = remaining, idle = e.copy(idleSince = now) :: s.idle), None)
+              }
+            }
+            .flatMap {
+              case Some(reason) => destroy(p, e, reason)
+              case None         => p.config.observer(Event.Returned)
+            }
+        case Right(false) => unlend *> destroy(p, e, Reason.Unreset)
+        case Left(defect) => unlend *> destroy(p, e, Reason.Unreset) *> IO.raiseError(defect)
+      }
+    decide
+      .flatMap {
+        case Some(reason) => destroy(p, e, reason)
+        case None         => keep
+      }
+      .guarantee(p.permits.release)
+  end giveBack
 end Pool

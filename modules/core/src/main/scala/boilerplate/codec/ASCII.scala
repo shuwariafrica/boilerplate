@@ -20,6 +20,8 @@
  */
 package boilerplate.codec
 
+import scala.annotation.publicInBinary
+
 /** ASCII-domain character operations for wire parsers. Locale-free by construction, so the Turkish
   * dotless-i behaviour of `String.toLowerCase` cannot reach a protocol token, and the whole Unicode
   * classes `Character.isDigit`/`isLetter` admit cannot smuggle a non-ASCII numeral or letter into a
@@ -27,7 +29,7 @@ package boilerplate.codec
   */
 object ASCII:
 
-  private val tokenExtra = "!#$%&'*+-.^_`|~"
+  @publicInBinary private[ASCII] val tokenExtra = "!#$%&'*+-.^_`|~"
 
   /** Whether `c` is an ASCII decimal digit, `0-9` alone. */
   inline def isDigit(c: Char): Boolean = c >= '0' && c <= '9'

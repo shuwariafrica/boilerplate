@@ -25,19 +25,20 @@ import java.util.concurrent.atomic.AtomicInteger
 import scala.annotation.tailrec
 import scala.language.experimental.captureChecking
 
-/** An OWNING carrier for secret bytes, responsible for erasing them. Where [[Slice]] borrows a
+/** An owning carrier for secret bytes, responsible for erasing them. Where [[Slice]] borrows a
   * region someone else keeps alive, a `Secret` allocates its own and is the thing that wipes it.
   *
   * The bytes are reachable only inside a scoped view: there is no accessor, no copy-out, and no
   * rendering of the contents. `toString` reports the length alone, `hashCode` is constant so a
   * secret cannot seed a hash oracle, and equality is constant-time over the contents. A destroyed
   * secret is equal only to itself: erased bytes are an implementation artifact, not a value.
-  * Equality participates in the read guard on BOTH carriers - the destroyed-state check is atomic
-  * with the byte comparison, and a concurrent [[Secret$.destroy destroy]] raises "secret is in
-  * use" exactly as it does against a scoped read.
+  * Equality participates in the read guard on both carriers - the destroyed-state check is atomic
+  * with the byte comparison, and a concurrent [[Secret$.destroy destroy]] raises "secret is in use"
+  * exactly as it does against a scoped read.
   *
-  * The class is a bare carrier; every operation lives as an extension in [[Secret$ Secret]]. Construct
-  * with [[Secret$.fill fill]], read with `use`, erase with `destroy`.
+  * The class is a bare carrier; every operation lives as an extension in [[Secret$ Secret]].
+  * Construct with [[Secret$.fill fill]], [[Secret$.of of]] or [[Secret$.adopt adopt]], read with
+  * `use`, erase with `destroy`.
   */
 final class Secret private (private val bytes: Array[Byte]) derives CanEqual:
   // One atomic cell carries the whole lifecycle: 0 idle, n > 0 that many concurrent reads in
@@ -49,7 +50,7 @@ final class Secret private (private val bytes: Array[Byte]) derives CanEqual:
 
   override def hashCode: Int = 0
 
-  // Holding the read guard on BOTH carriers makes the destroyed-check atomic with the byte read
+  // Holding the read guard on both carriers makes the destroyed-check atomic with the byte read
   // and gives a concurrent `destroy` the same in-use protection as `use`; the identity test first
   // keeps a destroyed secret reflexively equal.
   override def equals(that: Any): Boolean = that match
@@ -67,9 +68,6 @@ final class Secret private (private val bytes: Array[Byte]) derives CanEqual:
     case _ => false
 end Secret
 
-/** Provides the constructor and the scoped-read, erase, and lifecycle extensions for
-  * [[boilerplate.Secret Secret]].
-  */
 object Secret:
   private val Idle: Int = 0
   private val Destroyed: Int = Int.MinValue
@@ -78,8 +76,8 @@ object Secret:
     * the result. The buffer exists only inside the carrier, so no unwiped copy is left behind; if
     * `init` throws, the buffer is erased before the throwable propagates.
     */
-  def fill(size: Int)(init: Slice^ => Unit): Secret =
-    require(size >= 0, "secret size")
+  def fill(size: Int)(init: Slice[Write]^ => Unit): Secret =
+    Check(size >= 0, "secret size")
     val buffer = new Array[Byte](size)
     try init(Slice.of(buffer))
     catch
@@ -92,19 +90,30 @@ object Secret:
   /** Copies `source` into a new carrier. The source stays the caller's: nothing here aliases it,
     * and erasing it once the copy exists is the caller's to do.
     */
-  def of(source: Slice^): Secret =
-    fill(source.length)(destination => { val _ = source.copyInto(destination) })
+  def of(source: Slice[Read]^): Secret =
+    fill(source.length) { destination =>
+      val _ = source.copyInto(destination)
+    }
+
+  /** Copies `source` into a new carrier and wipes `source`, so the carrier holds the only copy -
+    * for key bytes a backend hands over in its own buffer. `source` is wiped whether or not the
+    * copy succeeds.
+    */
+  def adopt(source: Slice[Write]^): Secret =
+    try of(source)
+    finally source.wipe()
 
   extension (s: Secret)
-    /** Runs `f` on a view of the bytes, valid for that call alone - the only read path.
+    /** Runs `f` on a read view of the bytes, valid for that call alone - the only read path. The
+      * view cannot be written through its operations.
       *
-      * The `Slice^` continuation makes that enforced rather than documented: under
+      * The `Slice[Read]^` continuation makes that enforced rather than documented: under
       * `import language.experimental.captureChecking` at the call site, letting the view escape `f`
       * is a compile error, and so is letting a view re-sliced from it escape. Reading a destroyed
-      * secret raises `IllegalStateException` rather than silently returning zeroes, and a concurrent
-      * [[destroy]] cannot erase the bytes mid-read.
+      * secret raises `IllegalStateException` rather than silently returning zeroes, and a
+      * concurrent [[destroy]] cannot erase the bytes mid-read.
       */
-    def use[A](f: Slice^ => A): A =
+    def use[A](f: Slice[Read]^ => A): A =
       enter(s)
       try unguarded(s)(f)
       finally exit(s)
@@ -133,7 +142,7 @@ object Secret:
   private[boilerplate] def exit(s: Secret): Unit =
     val _ = s.state.decrementAndGet()
 
-  private[boilerplate] def unguarded[A](s: Secret)(f: Slice^ => A): A = f(Slice.of(s.bytes))
+  private[boilerplate] def unguarded[A](s: Secret)(f: Slice[Read]^ => A): A = f(Slice.of(s.bytes))
 
   @tailrec private def erase(s: Secret): Unit =
     val current = s.state.get()

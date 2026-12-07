@@ -20,6 +20,7 @@
  */
 package boilerplate.stream
 
+import scala.compiletime.testing.typeCheckErrors
 import scala.compiletime.testing.typeChecks
 
 import cats.effect.IO
@@ -70,8 +71,8 @@ class EffStreamSuite extends CatsEffectSuite:
       viaCatchAll <- defect.catchAll(_ => Stream(0)).compile.drain.absolve.attempt
       viaReify <- defect.reify.compile.drain.absolve.attempt
     yield
-      assert(viaCatchAll.left.exists(_.isInstanceOf[Rogue]), s"catchAll captured a defect: $viaCatchAll") // scalafix:ok DisableSyntax.isInstanceOf
-      assert(viaReify.left.exists(_.isInstanceOf[Rogue]), s"reify captured a defect: $viaReify") // scalafix:ok DisableSyntax.isInstanceOf
+      assert(viaCatchAll.left.exists(_.isInstanceOf[Rogue]), s"catchAll captured a defect: ${viaCatchAll.toString}") // scalafix:ok DisableSyntax.isInstanceOf
+      assert(viaReify.left.exists(_.isInstanceOf[Rogue]), s"reify captured a defect: ${viaReify.toString}") // scalafix:ok DisableSyntax.isInstanceOf
 
   test("HAZARD: fs2's own attempt is a member, wins over the extensions, and captures a defect"):
     // This row locks the claim the vocabulary's documentation makes: `attempt` and `handleErrorWith`
@@ -79,7 +80,7 @@ class EffStreamSuite extends CatsEffectSuite:
     defect.attempt.compile.toList.absolve.map { captured =>
       assert(
         captured.exists(_.left.exists(_.isInstanceOf[Rogue])), // scalafix:ok DisableSyntax.isInstanceOf
-        s"fs2's attempt no longer captures a defect: $captured"
+        s"fs2's attempt no longer captures a defect: ${captured.toString}"
       )
     }
 
@@ -88,9 +89,9 @@ class EffStreamSuite extends CatsEffectSuite:
     assert(typeChecks("val w: boilerplate.stream.EffStream[boilerplate.stream.NetErr, Int] = fs2.Stream.eval(cats.effect.IO.pure(1))"))
     // A pipe does not: its effect is invariant, so the cast-free widen is the door.
     assert(
-      !typeChecks(
+      typeCheckErrors(
         "val w: boilerplate.stream.EffPipe[boilerplate.stream.NetErr | boilerplate.stream.ParseErr, Int, String] = boilerplate.stream.Fixture.parse"
-      )
+      ).exists(_.message.contains("boilerplate.stream.NetErr | boilerplate.stream.ParseErr, Int, String]"))
     )
     piped.compile.toList.either.map(r => assertEquals(r, Left(NetErr("reset"))))
 

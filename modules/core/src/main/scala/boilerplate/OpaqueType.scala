@@ -20,161 +20,163 @@
  */
 package boilerplate
 
-/** Base trait for opaque type companion objects providing validated construction.
+import scala.annotation.publicInBinary
+
+/** The base of a value-like opaque type's companion: validated construction from a representation
+  * `Repr` (an identifier, a port, a distance).
   *
-  * ==Scope==
+  * A handle with a lifecycle (a file descriptor, a native pointer, anything an FFI call or an
+  * effect creates) declares its constructors directly, as does a type parameterised by more than a
+  * phantom (`Eff[E, A]`). A type whose representation is its wire text extends
+  * [[OpaqueType$.Wire Wire]] instead.
   *
-  * This trait is designed for '''value-like''' opaque types - those whose construction semantics
-  * reduce to `Repr => A` validation (`UserId`, `Email`, `Timestamp`, `Distance`). It is not
-  * intended for:
+  * ==Construction==
   *
-  *   - '''Resource or handle types''' with complex lifecycles (file descriptors, database
-  *     connections, native pointer wrappers, types constructed via FFI calls or requiring effectful
-  *     initialisation). Declare such opaque types and their smart constructors directly, without
-  *     this mixin.
-  *   - '''Parameterised opaque types''' such as `Eff[E, A]`, where the companion object cannot
-  *     serve one instantiation per type parameter combination.
-  *
-  * For opaque types parameterised by a '''phantom type''', provide a nested companion per
-  * instantiation:
-  *
-  * {{{
-  * opaque type Distance[U] = Double
-  * object Distance:
-  *   object Metres extends OpaqueType[Distance[Metres], Double], OpaqueType.Eq[Distance[Metres]]:
-  *     // ...
-  *   object Feet extends OpaqueType[Distance[Feet], Double], OpaqueType.Eq[Distance[Feet]]:
-  *     // ...
-  * }}}
-  *
-  * ==The construction vocabulary==
-  *
-  * The names carry the ecosystem's construction roles: `of` is validated `Either` construction;
-  * `ofUnsafe` is its throwing twin for trusted input; `apply` is reserved for construction that
-  * cannot fail at runtime - validate literals at compile time and direct non-literal input to
-  * `of`/`ofUnsafe`. `wrap` - construction with no validation at all - is `protected`: it is the
-  * companion author's tool, never a consumer's. A companion whose own module needs trusted
-  * zero-validation construction (an already-validated decode, an operating-system-supplied value)
-  * exposes that deliberately and narrowly:
+  * [[of]] validates and returns `Either`. [[apply]] takes a literal and checks it at compile time.
+  * `wrap` constructs with no check and is the companion author's alone. A companion whose author
+  * offers a throwing door for trusted input extends [[OpaqueType$.Unsafe Unsafe]], which adds
+  * `ofUnsafe`; test sources reach the same door on any companion through
+  * `boilerplate.testkit.fixtures`. A module that needs construction with no validation exposes its
+  * own narrow delegate:
   *
   * {{{
   * object SignalNumber extends OpaqueType[SignalNumber, Int], OpaqueType.Eq[SignalNumber]:
-  *   private[emile] inline def trusted(value: Int): SignalNumber = wrap(value)
+  *   private[signals] inline def trusted(repr: Int): SignalNumber = wrap(repr)
   *   // ...
   * }}}
   *
-  * That vocabulary is for a COMPONENT type - one built from a representation that is not its wire
-  * form. A type whose representation IS its wire text has one door instead, `parse`, and mixes in
-  * [[OpaqueType$.Wire Wire]] rather than this trait.
+  * ==A companion==
   *
-  * ==Usage==
-  *
-  * Define [[Error]], [[wrap]], [[unwrap]], [[apply]], and [[validate]]. `CanEqual` is opt-in via
-  * the [[OpaqueType$.Eq Eq]] mixin - security-sensitive types (tokens, keys) omit it, making `==` a
-  * compile error - and a wire-text codec is opt-in via the [[OpaqueType$.Codec Codec]] mixin, which
-  * names the representation: `OpaqueType.Codec[UserId, String]`.
+  * It defines `Error`, `wrap`, `value`, `validate` and `apply`. `validate` is a plain
+  * `protected def`, so its body is compiled once, in the companion; [[of]], `ofUnsafe` and the
+  * codec call it, and it returns the representation to wrap, its canonical form for a normalising
+  * type. `apply` calls `wrap` and checks only what an `inline if` decides about a constant, so a
+  * normalising type's literal is wrapped as written. A type whose validation cannot fail sets
+  * `Error` to `Nothing`. Equality is opt-in through [[OpaqueType$.Eq Eq]]: a secret type omits it,
+  * and under `strictEquality` `==` on it does not compile. A text codec is opt-in through
+  * [[OpaqueType$.Codec Codec]].
   *
   * {{{
   * sealed abstract class UserIdError(message: String) extends TypedError(message, None)
   * object UserIdError:
-  *   case object Empty extends UserIdError("UserId cannot be empty")
+  *   case object Empty extends UserIdError("a user id is empty")
   *
   * opaque type UserId = String
   * object UserId extends OpaqueType[UserId, String], OpaqueType.Eq[UserId]:
   *   type Error = UserIdError
+  *   protected inline def wrap(repr: String): UserId = repr
+  *   extension (id: UserId) def value: String = id
+  *   protected def validate(repr: String): Either[UserIdError, String] =
+  *     if repr.nonEmpty then Right(repr) else Left(UserIdError.Empty)
+  *   inline def apply(inline repr: String): UserId =
+  *     inline if repr == "" then scala.compiletime.error("a user id is empty") else wrap(repr)
   *
-  *   protected inline def wrap(s: String): UserId = s
-  *   inline def unwrap(id: UserId): String        = id
-  *
-  *   inline def apply(inline value: String): UserId =
-  *     inline if value == "" then scala.compiletime.error("UserId cannot be empty")
-  *     else wrap(value)
-  *
-  *   protected inline def validate(s: String): Either[Error, String] =
-  *     if s.nonEmpty then Right(s) else Left(UserIdError.Empty)
-  *
-  * UserId("abc")       // literal, validated at construction
-  * UserId.of("abc")    // Right(UserId("abc"))
+  * UserId("abc")    // a literal, checked at compile time
+  * UserId.of(text)  // Either[UserIdError, UserId]
   * }}}
   *
-  * `validate` returns the value to wrap, which lets a companion canonicalise while it validates: a
-  * normalising type (a lowercase header name, a trimmed identifier) returns the canonical form and
-  * every construction path - `of`, `ofUnsafe`, and any codec derived from them - produces the
-  * normalised value. A verbatim type returns its input unchanged; the literal `apply` contract is
-  * unchanged, so a compile-time-validated literal must be written in canonical form. For types
-  * where validation always succeeds, set `Error` to `Nothing` and return `Right(value)`.
+  * ==Phantom families==
+  *
+  * An opaque type with a phantom parameter has one nested companion per instantiation, for
+  * construction. The implicit scope of `Distance[Metres]` holds the family's companion and the
+  * marker's, never a nested one, so what consumers summon sits in the family's companion: one
+  * equality for every unit, each instantiation's codec exported under its own name, and one `value`
+  * for every instantiation.
+  *
+  * {{{
+  * sealed trait Metres
+  * sealed trait Feet
+  *
+  * opaque type Distance[U] = Int
+  * object Distance:
+  *   given sameUnit[U]: CanEqual[Distance[U], Distance[U]] = CanEqual.derived
+  *   extension [U](d: Distance[U]) def value: Int = d
+  *   export Metres.valueCodec as metresCodec
+  *   export Feet.valueCodec as feetCodec
+  *
+  *   object Metres extends OpaqueType[Distance[Metres], Int], OpaqueType.Codec[Distance[Metres], Int]:
+  *     // Error, wrap, value, validate and apply, as any companion defines them
+  * }}}
+  *
+  * The nested companions take no [[OpaqueType$.Eq Eq]], which no consumer would find there. Under
+  * `strictEquality`, `Distance[Metres]` compared with `Distance[Feet]` does not compile.
   */
 transparent trait OpaqueType[A, Repr]:
 
-  /** The typed error produced on validation failure - the module's own
-    * [[boilerplate.TypedError TypedError]] root, so a refusal names a case rather than a stock
-    * exception. `Nothing` where validation cannot fail.
+  /** The typed error a refused representation produces: the module's own
+    * [[boilerplate.TypedError TypedError]] root, or `Nothing` where validation cannot fail.
     */
   type Error <: Throwable
 
-  /** Wraps a raw value with NO validation - the companion author's tool for construction the
-    * surrounding code has already made safe. Consumers construct through [[of]], [[ofUnsafe]], or
-    * [[apply]]; a module needing a trusted seam exposes its own narrowly-scoped delegate.
+  /** Constructs with no validation: the companion author's tool for a representation the
+    * surrounding code has already made safe.
     */
-  protected inline def wrap(value: Repr): A
+  protected inline def wrap(repr: Repr): A
 
-  /** Extracts the underlying value from the opaque type. */
-  def unwrap(value: A): Repr
-
-  /** Validates and canonicalises the raw value: `Right` carries the value to wrap - the input
-    * unchanged for a verbatim type, the canonical form for a normalising one - and `Left` the typed
-    * failure.
+  /** The representation, read on the value or from the companion (`X.value(x)`):
+    * `of(x.value) == Right(x)`.
     */
-  protected inline def validate(value: Repr): Either[Error, Repr]
+  extension (a: A) def value: Repr
 
-  // The `: A` ascriptions on the wrap applications anchor the inliner's retyping at call sites
-  // outside the companion, where the opaque type and its representation are no longer equal;
-  // without them expansion of a pattern-bound wrap application fails to typecheck there.
+  /** Validates `repr` and returns the representation to wrap: the input for a verbatim type, its
+    * canonical form for a normalising one.
+    */
+  protected def validate(repr: Repr): Either[Error, Repr]
 
-  /** Validated construction: `Right(wrapped)` if valid, `Left(error)` otherwise. */
-  final inline def of(value: Repr): Either[Error, A] =
-    validate(value) match
+  // The doors' one call into the companion: binary-public so an inlined door can reach it from a
+  // consumer, and the only path to `validate`, so the validator is compiled once.
+  @publicInBinary final private[boilerplate] def validated(repr: Repr): Either[Error, Repr] = validate(repr)
+
+  // The `: A` ascriptions anchor the inliner's retyping at call sites outside the companion, where
+  // the opaque type and its representation are no longer equal.
+
+  /** Validated construction: `Right` of the value, or `Left` of the companion's refusal. */
+  final inline def of(repr: Repr): Either[Error, A] =
+    validated(repr) match
       case Right(v) => Right(wrap(v): A)
       case Left(e)  => Left(e)
 
-  /** Validated construction for trusted input, throwing [[Error]] on failure. */
-  final inline def ofUnsafe(value: Repr): A =
-    validate(value) match
-      case Right(v) => wrap(v): A
-      case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
-
-  /** Direct construction, reserved for input that cannot fail at RUNTIME: validate literals at
-    * compile time with `inline if` + `compiletime.error`, rejecting non-literal input towards
-    * [[of]]/[[ofUnsafe]]:
+  /** Construction from a literal, checked at compile time with `inline if` and `compiletime.error`;
+    * input known only at run time goes through [[of]]:
     * {{{
-    * inline def apply(inline value: Int): PositiveInt =
-    *   inline if value <= 0 then compiletime.error("must be positive")
-    *   else wrap(value)
+    * inline def apply(inline repr: Int): PositiveInt =
+    *   inline if repr <= 0 then compiletime.error("must be positive") else wrap(repr)
     * }}}
     */
-  inline def apply(inline value: Repr): A
+  inline def apply(inline repr: Repr): A
 
 end OpaqueType
 
-/** Provides the opt-in [[OpaqueType$.Eq Eq]] and [[OpaqueType$.Codec Codec]] mixins, and the
-  * [[OpaqueType$.Wire Wire]] base for types whose representation is their wire text. See
-  * [[OpaqueType]] for scope, the construction vocabulary, and usage.
+/** The opt-in mixins [[OpaqueType$.Eq Eq]], [[OpaqueType$.Codec Codec]] and
+  * [[OpaqueType$.Unsafe Unsafe]], and the [[OpaqueType$.Wire Wire]] base.
   */
 object OpaqueType:
 
-  /** Provides `CanEqual[A, A]` for `==` and `!=`. Omit to forbid value-level equality (e.g. for
-    * secret material).
+  /** `CanEqual[A, A]`, for `==` and `!=`. A type that must not be compared, such as secret
+    * material, omits it.
     */
   transparent trait Eq[A]:
     given valueEquality: CanEqual[A, A] = CanEqual.derived
 
-  /** Derives the wire-text codec by composing the representation's own codec with the companion's
-    * construction: `decode` reads a `Repr` from the text and passes it through `of` - so a
-    * normalising companion decodes to the canonical value - and `encode` renders `unwrap`. Implies
-    * no equality: `CanEqual` stays opt-in through [[OpaqueType$.Eq Eq]].
+  /** The base for a companion whose author offers a throwing door, extended in place of
+    * [[OpaqueType]]: `object Label extends OpaqueType.Unsafe[Label, String]`.
+    */
+  transparent trait Unsafe[A, Repr] extends OpaqueType[A, Repr]:
+
+    /** Validated construction for trusted input, throwing the companion's
+      * [[OpaqueType.Error Error]] on refusal.
+      */
+    final inline def ofUnsafe(repr: Repr): A =
+      validated(repr) match
+        case Right(v) => wrap(v): A
+        case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
+
+  /** The text codec of a component type: `decode` reads a `Repr` with the representation's own
+    * codec and passes it through `of`, so a normalising companion decodes to the canonical value,
+    * and `encode` writes `value`. It implies no equality.
     *
-    * The codec's error member is the precise union of both stages, so a decode site tells a
-    * malformed text apart from a rejected value:
+    * Its error member is the union of both stages, so a decode site tells a malformed text from a
+    * refused value:
     *
     * {{{
     * object Port extends OpaqueType[Port, Int], OpaqueType.Eq[Port], OpaqueType.Codec[Port, Int]
@@ -182,90 +184,89 @@ object OpaqueType:
     * summon[ValueCodec[Port]].decode(text) // Either[PortError | ValueCodec.Invalid, Port]
     * }}}
     *
-    * For `Repr = String` the text stage is infallible, so the union collapses to the companion's
-    * own [[OpaqueType.Error Error]]; a total-accept companion (`Error = Nothing`) over `String`
-    * yields an infallible codec.
+    * Over `String` the text stage cannot fail, so the union is the companion's own
+    * [[OpaqueType.Error Error]].
     */
   transparent trait Codec[A, Repr]:
     self: OpaqueType[A, Repr] =>
 
-    /** The derived codec. Inline so the companion's deferred `validate`/`wrap` resolve against the
-      * concrete companion at each summon site, which means every summon constructs the codec -
-      * summon once, where the seam is built, rather than per request.
+    /** The derived codec. Inline, so the companion's members resolve at each summon site, and so
+      * each summon constructs it: summon it once, where the seam is built.
       */
+    // The union is written at `flatMap`, not inferred, so `-Winfer-union` has nothing to report
+    // and no silence is inlined with the given into a consumer's code.
     inline given valueCodec(using r: ValueCodec[Repr]): ValueCodec.Aux[A, self.Error | r.Error] =
       ValueCodec[A, self.Error | r.Error](
-        text => r.decode(text).flatMap(repr => self.of(repr)),
-        value => r.encode(self.unwrap(value))
+        text => r.decode(text).flatMap[self.Error | r.Error, A](repr => self.of(repr)),
+        a => r.encode(self.value(a))
       )
   end Codec
 
-  /** Base trait for the companion of an opaque type whose representation IS its wire text: a
-    * hostname, a PHC password hash, a base64url credential identifier. Its doors are
-    * [[Wire.parse parse]] and [[Wire.render render]] - there is no `of`, because there is no
-    * separate representation to build from - and it is a [[boilerplate.ValueCodec ValueCodec]] by
-    * construction.
-    *
-    * Define `Error`, `wrap`, `render`, `validate`, and `apply`; `validate` returns the text to
-    * wrap, so a normalising type canonicalises there and every door produces the canonical form.
+  /** The base of the companion of an opaque type whose representation is its wire text: a hostname,
+    * a PHC password hash, a base64url credential identifier. Its door is [[Wire.parse parse]], and
+    * it is a [[boilerplate.ValueCodec ValueCodec]] by construction. A companion defines `Error`,
+    * `wrap`, `value`, `validate` and `apply`, as an [[OpaqueType]] companion does, over `String`:
     *
     * {{{
     * opaque type Hostname = String
     * object Hostname extends OpaqueType.Wire[Hostname], OpaqueType.Eq[Hostname]:
     *   type Error = HostnameError
-    *
     *   protected inline def wrap(text: String): Hostname = text
-    *   def render(value: Hostname): String               = value
-    *
-    *   protected inline def validate(text: String): Either[HostnameError, String] =
-    *     if isHostname(text) then Right(codec.ASCII.lower(text)) else Left(HostnameError(text.length))
-    *
+    *   extension (host: Hostname) def value: String = host
+    *   protected def validate(text: String): Either[HostnameError, String] =
+    *     if isHostname(text) then Right(codec.ASCII.lower(text)) else Left(HostnameError.Form)
     *   inline def apply(inline text: String): Hostname =
-    *     inline if text == "" then scala.compiletime.error("Hostname cannot be empty") else wrap(text)
+    *     inline if text == "" then scala.compiletime.error("a hostname is empty") else wrap(text)
     * }}}
     */
   transparent trait Wire[A]:
 
-    /** The typed error produced when the text is refused - the module's own
-      * [[boilerplate.TypedError TypedError]] root, as [[OpaqueType.Error Error]] is.
-      */
+    /** The typed error refused text produces, as [[OpaqueType.Error Error]] is. */
     type Error <: Throwable
 
-    /** Wraps validated text with NO further checking - the companion author's tool, as
-      * [[OpaqueType.wrap wrap]] is for a component type.
-      */
+    /** Constructs with no validation, as [[OpaqueType.wrap wrap]] does. */
     protected inline def wrap(text: String): A
 
-    /** The canonical wire text of `value`. */
-    def render(value: A): String
-
-    /** Validates and canonicalises the text: `Right` carries the text to wrap. */
-    protected inline def validate(text: String): Either[Error, String]
-
-    /** Validated construction from wire text: `Right(wrapped)` if accepted, `Left(error)`
-      * otherwise.
+    /** The canonical wire text, read on the value or from the companion:
+      * `parse(x.value) == Right(x)`.
       */
+    extension (a: A) def value: String
+
+    /** Validates `text` and returns the text to wrap, canonical for a normalising type. */
+    protected def validate(text: String): Either[Error, String]
+
+    // The doors' one call into the companion, as `OpaqueType.validated` is.
+    @publicInBinary final private[boilerplate] def validated(text: String): Either[Error, String] = validate(text)
+
+    /** Validated construction from wire text: `Right` of the value, or `Left` of the refusal. */
     final inline def parse(text: String): Either[Error, A] =
-      validate(text) match
+      validated(text) match
         case Right(v) => Right(wrap(v): A)
         case Left(e)  => Left(e)
 
-    /** Validated construction for trusted text, throwing [[Error]] on refusal. */
-    final inline def parseUnsafe(text: String): A =
-      validate(text) match
-        case Right(v) => wrap(v): A
-        case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
-
-    /** Direct construction, reserved for text that cannot be refused at RUNTIME: validate literals
-      * at compile time with `inline if` + `compiletime.error`, directing non-literal text to
-      * [[parse]]/[[parseUnsafe]].
-      */
+    /** Construction from text that cannot be refused at run time, as [[OpaqueType.apply apply]] is. */
     inline def apply(inline text: String): A
 
-    /** The codec the doors already are. Inline for the same reason [[OpaqueType$.Codec Codec]]'s
-      * is, so every summon constructs it - summon once, where the seam is built, not per request.
+    /** The codec the doors already are. Inline, so each summon constructs it: summon it once, where
+      * the seam is built.
       */
     inline given valueCodec: ValueCodec.Aux[A, this.Error] =
-      ValueCodec(text => parse(text), value => render(value))
+      ValueCodec(text => parse(text), a => value(a))
+  end Wire
+
+  object Wire:
+
+    /** The base for a wire companion whose author offers a throwing door, extended in place of
+      * [[Wire]]: `object Token extends OpaqueType.Wire.Unsafe[Token]`.
+      */
+    transparent trait Unsafe[A] extends Wire[A]:
+
+      /** Validated construction from trusted text, throwing the companion's
+        * [[OpaqueType.Wire.Error Error]] on refusal.
+        */
+      final inline def parseUnsafe(text: String): A =
+        validated(text) match
+          case Right(v) => wrap(v): A
+          case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
   end Wire
 end OpaqueType

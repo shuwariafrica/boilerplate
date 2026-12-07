@@ -35,7 +35,7 @@ class SecretSuite extends munit.FunSuite:
     val _ = intercept[IllegalArgumentException](Secret.fill(-1)(_ => ()))
 
   test("fill erases the buffer before propagating a throwable raised by init"):
-    val escaped = new AtomicReference[Option[Slice]](None)
+    val escaped = new AtomicReference[Option[Slice[Write]]](None)
     val raised = intercept[IllegalStateException]:
       Secret.fill(4) { view =>
         view(0) = 1
@@ -91,7 +91,7 @@ class SecretSuite extends munit.FunSuite:
     assertEquals(filled(1, 2, 3, 4).hashCode, Secret.fill(0)(_ => ()).hashCode)
 
   test("destroy erases the bytes in place"):
-    val escaped = new AtomicReference[Option[Slice]](None)
+    val escaped = new AtomicReference[Option[Slice[Read]]](None)
     val secret = filled(1, 2, 3, 4)
     secret.use(view => escaped.set(Some(view)))
     secret.destroy()
@@ -134,4 +134,28 @@ class SecretSuite extends munit.FunSuite:
     secret.destroy()
     val raised = intercept[IllegalStateException](secret.use(_ => 0))
     assertEquals(raised.getMessage, "secret already destroyed")
+
+  test("adopt keeps the bytes and wipes its source"):
+    val backend = Array[Byte](1, 2, 3, 4)
+    val adopted = Secret.adopt(Slice.of(backend))
+    assertEquals(adopted.use(_.toArray.toList), List[Byte](1, 2, 3, 4))
+    assertEquals(backend.toList, List[Byte](0, 0, 0, 0))
+
+  test("adopt refuses a read view, which it could not wipe"):
+    val ro: Slice[Read] = Slice.of(Array[Byte](5))
+    assertEquals(ro.length, 1)
+    assert(scala.compiletime.testing.typeCheckErrors("Secret.adopt(ro)").exists(_.message.contains("Found:")))
+
+  test("of copies its source and leaves it the caller's"):
+    val kept = Array[Byte](9, 9)
+    val copied = Secret.of(Slice.of(kept))
+    assertEquals(kept.toList, List[Byte](9, 9))
+    assertEquals(copied.use(_.length), 2)
+
+  test("use lends a read view: a write through it does not compile"):
+    val secret = filled(1, 2)
+    assertEquals(secret.use(_.length), 2)
+    assert(
+      scala.compiletime.testing.typeCheckErrors("secret.use(v => v.update(0, 1))").exists(_.message.contains("value update is not a member"))
+    )
 end SecretSuite

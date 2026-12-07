@@ -21,25 +21,27 @@
 package boilerplate.codec
 
 import scala.annotation.tailrec
+import scala.language.experimental.captureChecking
 
+import boilerplate.Read
 import boilerplate.Slice
 
-/** RFC 4648 section 4 base64, PADDED - the alphabet of PEM, MIME, and HTTP Basic credentials.
+/** RFC 4648 section 4 base64, padded - the alphabet of PEM, MIME, and HTTP Basic credentials.
   * `decode` admits only the one canonical encoding of an octet string: a length that is not a
   * multiple of four, more than two padding characters, any non-alphabet character, or a short final
   * group whose unused low bits are set is [[Malformed]].
   */
 object Base64:
-  def encode(bytes: Slice): String = Base64Core.encode(bytes, Base64Core.stdAlphabet, pad = true)
+  def encode(bytes: Slice[Read]^): String = Base64Core.encode(bytes, Base64Core.stdAlphabet, pad = true)
   def encode(bytes: Array[Byte]): String = encode(Slice.of(bytes))
   def decode(text: String): Either[Malformed, Array[Byte]] = Base64Core.decode(text, Base64Core.stdInverse, padded = true)
 
-/** RFC 4648 section 5 base64url, UNPADDED - the JOSE and web-token alphabet. `decode` admits only
+/** RFC 4648 section 5 base64url, unpadded - the JOSE and web-token alphabet. `decode` admits only
   * the one canonical encoding of an octet string: padding, `+`, `/`, any non-alphabet character, an
   * impossible length (4k+1), or a short final group whose unused low bits are set is [[Malformed]].
   */
 object Base64Url:
-  def encode(bytes: Slice): String = Base64Core.encode(bytes, Base64Core.urlAlphabet, pad = false)
+  def encode(bytes: Slice[Read]^): String = Base64Core.encode(bytes, Base64Core.urlAlphabet, pad = false)
   def encode(bytes: Array[Byte]): String = encode(Slice.of(bytes))
   def decode(text: String): Either[Malformed, Array[Byte]] = Base64Core.decode(text, Base64Core.urlInverse, padded = false)
 
@@ -54,7 +56,7 @@ private object Base64Core:
   val urlInverse: Array[Int] = inverse(urlAlphabet)
   val stdInverse: Array[Int] = inverse(stdAlphabet)
 
-  def encode(bytes: Slice, alphabet: String, pad: Boolean): String =
+  def encode(bytes: Slice[Read]^, alphabet: String, pad: Boolean): String =
     val out = new StringBuilder((bytes.length + 2) / 3 * 4)
     @tailrec def full(i: Int): Int =
       if i + 3 <= bytes.length then

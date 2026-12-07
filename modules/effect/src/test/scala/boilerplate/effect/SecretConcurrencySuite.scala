@@ -41,7 +41,7 @@ class SecretConcurrencySuite extends CatsEffectSuite:
       read.foreach(bytes => assertEquals(bytes, List[Byte](7, 7, 7, 7), "a concurrent destroy erased bytes mid-read"))
       // A read fails only once the secret is destroyed, and a destroy fails only while a read holds
       // the guard - so the two cannot both fail.
-      assert(read.isRight || destroyed.isRight, s"both the read and the destroy failed: $read / $destroyed")
+      assert(read.isRight || destroyed.isRight, s"both the read and the destroy failed: ${read.toString} / ${destroyed.toString}")
 
   test("a read racing a destroy either sees the whole secret or is refused, never a partial wipe"):
     Eff.traverse_(List.range(0, rounds))(_ => race).absolve

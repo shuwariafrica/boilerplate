@@ -64,6 +64,7 @@ object Twinned:
   val both = a.both(b)
   val onCancel = a.onCancel(fin)
   val guarantee = a.guarantee(fin)
+  val cancelable = a.cancelable(Eff.unit)
   val guaranteeCase = a.guaranteeCase(_ => IO.unit)
   val delayBy = a.delayBy(1.second)
   val andWait = a.andWait(1.second)
@@ -729,6 +730,7 @@ class OverloadDisambiguationSuite extends CatsEffectSuite:
     val _ = summon[Twinned.as.type <:< Eff[AppError, String]]
     val _ = summon[Twinned.map.type <:< Eff[AppError, Int]]
     val _ = summon[Twinned.delayBy.type <:< Eff[AppError, Int]]
+    val _ = summon[Twinned.cancelable.type <:< Eff[AppError, Int]]
     val _ = summon[Twinned.andWait.type <:< Eff[AppError, Int]]
     val _ = summon[Twinned.evalOn.type <:< Eff[AppError, Int]]
     val _ = summon[Twinned.guaranteeCase.type <:< Eff[AppError, Int]]

@@ -20,6 +20,7 @@
  */
 package boilerplate
 
+import scala.annotation.publicInBinary
 import scala.quoted.Expr
 import scala.quoted.Quotes
 import scala.quoted.Type
@@ -33,9 +34,6 @@ import scala.quoted.quotes
   * result to one arm of a union, which throws `ClassCastException` where an arm is an `object`
   * (scala/scala3#22950, open at 3.9.0). This extractor binds the union itself, so a payload-free
   * error arm needs no class of its own.
-  *
-  * Refer to [[boilerplate.ErrorTest$ ErrorTest]] for the derivation and the infallible-channel
-  * instance.
   */
 trait ErrorTest[E <: Throwable]:
   def test(t: Throwable): Boolean
@@ -43,9 +41,6 @@ trait ErrorTest[E <: Throwable]:
   final def unapply(t: Throwable): Option[E] =
     if test(t) then Some(t.asInstanceOf[E]) else None // scalafix:ok DisableSyntax.asInstanceOf
 
-/** Provides the derivation and the infallible-channel instance for
-  * [[boilerplate.ErrorTest ErrorTest]].
-  */
 object ErrorTest:
   /** The infallible channel admits nothing: every `Throwable` reaching an observer is a defect. */
   given nothing: ErrorTest[Nothing]:
@@ -58,7 +53,7 @@ object ErrorTest:
     */
   inline given derived: [E <: Throwable] => ErrorTest[E] = ${ derivedImpl[E] }
 
-  private def derivedImpl[E <: Throwable: Type](using Quotes): Expr[ErrorTest[E]] =
+  @publicInBinary private[ErrorTest] def derivedImpl[E <: Throwable: Type](using Quotes): Expr[ErrorTest[E]] =
     '{
       new ErrorTest[E]:
         def test(t: Throwable): Boolean = ${ arm[E]('t) }
