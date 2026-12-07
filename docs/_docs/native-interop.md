@@ -145,7 +145,6 @@ Measured on GitHub-hosted runners, in nanoseconds per callback:
 |--------------------|-------------------:|------------------------------:|
 | `linux-x86_64`     |                166 |                         1,184 |
 | `linux-aarch_64`   |                198 |                         1,637 |
-| `osx-x86_64`       |                137 |                         2,699 |
 | `osx-aarch_64`     |                 51 |                         1,835 |
 | `windows-x86_64`   |              1,301 |                        73,522 |
 | `windows-aarch_64` |              1,245 |                        44,305 |
