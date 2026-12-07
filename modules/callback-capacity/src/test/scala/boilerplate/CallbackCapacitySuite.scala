@@ -20,10 +20,15 @@
  */
 package boilerplate
 
+import scala.concurrent.duration.Duration
+
 // A process of its own, with a heap cap sized to these rows: a registry at Capacity holds more than the
 // other test binaries' cap. Every entry is one value, so the memory a row holds is the registry's own, and
 // its tokens, an opaque Long, fill a primitive long array.
 class CallbackCapacitySuite extends munit.FunSuite:
+  // A row proves the bound, not the fill's speed, which varies by runner; the CI job's timeout is the backstop.
+  override def munitTimeout: Duration = Duration.Inf
+
   private val value = new Object
 
   test("Confined holds Capacity live entries and refuses the next with callback registry full"):

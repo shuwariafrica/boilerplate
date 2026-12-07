@@ -39,7 +39,7 @@ SNX.dependencies += "africa.shuwari" %% "boilerplate-native" % "0.16.0" % Native
 ```
 
 A build without sbt-snx, such as one using the official sbt-scala-native plugin, appends the target's classifier:
-`linux-x86_64`, `linux-aarch_64`, `osx-x86_64`, `osx-aarch_64`, `windows-x86_64` or `windows-aarch_64`, the names
+`linux-x86_64`, `linux-aarch_64`, `osx-aarch_64`, `windows-x86_64` or `windows-aarch_64`, the names
 [os-maven-plugin](https://github.com/trustin/os-maven-plugin) gives as `os.detected.classifier`.
 
 ```scala
