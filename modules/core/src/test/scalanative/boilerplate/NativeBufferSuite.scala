@@ -20,8 +20,26 @@
  */
 package boilerplate
 
+import java.util.concurrent.atomic.AtomicInteger
+
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
+
+import boilerplate.NativeBuffer.Fit
+
+@extern object NativeBufferStub:
+  @name("boilerplate_test_piece")
+  def piece(token: CInt, buf: Ptr[Byte], length: CInt): CInt = extern
+
+  @name("boilerplate_test_template")
+  def template(n: CInt, buf: Ptr[Byte], length: CInt): CInt = extern
+
+  @name("boilerplate_test_meta")
+  def meta(key: Ptr[CChar], buf: Ptr[Byte], size: CSize): CInt = extern
+
+  @name("boilerplate_test_tokens")
+  def tokens(text: Ptr[CChar], length: CInt, tokens: Ptr[CInt], max: CInt): CInt = extern
+end NativeBufferStub
 
 // A buffer an object holds, as one C writes into across calls is.
 object Scratch:
@@ -131,4 +149,131 @@ class NativeBufferSuite extends munit.FunSuite:
       assert(chunks.forall(m => m(0) == 0x11.toByte), "a write through the escaped view reached another allocation")
     finally chunks.foreach(m => scala.scalanative.libc.stdlib.free(m))
     end try
+  test("grow keeps the bytes and the alignment, and zeroes what it adds"):
+    val b = NativeBuffer.allocate(16, 64)
+    try
+      b.use(v => (0 until 16).foreach(i => v(i) = (i + 1).toByte))
+      b.grow(100)
+      assert(b.length >= 100, b.length.toString)
+      val (aligned, kept, added) = b.use(v => ((v.unsafePtr.toLong & 63L) == 0L, v.take(16).toArray.toList, v.drop(16).toArray.forall(_ == 0)))
+      assertEquals((aligned, kept, added), (true, (1 to 16).map(_.toByte).toList, true))
+    finally b.free()
+
+  test("grow wipes the memory it moved from: a view kept from before reads zeros"):
+    val b = NativeBuffer.allocate(32, 8)
+    try
+      val kept: Slice[Write] = b.use { v =>
+        (0 until 32).foreach(i => v(i) = 0x5a.toByte)
+        v
+      }
+      b.grow(64)
+      assertEquals((kept.length, kept.toArray.forall(_ == 0), b.use(_(0))), (32, true, 0x5a.toByte))
+    finally b.free()
+
+  test("grow to no more than the length leaves the buffer where it is"):
+    val b = NativeBuffer.allocate(64, 16)
+    try
+      val before = b.use(_.unsafePtr.toLong)
+      b.grow(10)
+      b.grow(64)
+      assertEquals((b.length, b.use(_.unsafePtr.toLong)), (64, before))
+    finally b.free()
+
+  test("grow doubles where that is more than asked"):
+    val b = NativeBuffer.allocate(64, 8)
+    try
+      b.grow(65)
+      assertEquals(b.length, 128)
+      b.grow(1000)
+      assertEquals(b.length, 1000)
+    finally b.free()
+
+  test("grow raises while a view is in use, once the buffer is freed, and past what a buffer of its alignment holds"):
+    val b = NativeBuffer.allocate(8, 8)
+    assertEquals(b.use(_ => intercept[IllegalStateException](b.grow(100))).getMessage, "native buffer is in use")
+    assertEquals(intercept[IllegalArgumentException](b.grow(Int.MaxValue)).getMessage, "buffer too large for its alignment")
+    b.free()
+    assertEquals(intercept[IllegalStateException](b.grow(100)).getMessage, "native buffer already freed")
+
+  test("fit: a call that returns -size when short grows the buffer once, then fits in place"):
+    val b = NativeBuffer.allocate(8, 16)
+    try
+      def piece(token: Int): Int = b.fit { v =>
+        val n = NativeBufferStub.piece(token, v.unsafePtr, v.length)
+        if n < 0 then Fit.need(-n) else Fit.done(n)
+      }
+      val first = piece(123456)
+      val text = b.use(v => new String(v.take(first).toArray, "UTF-8"))
+      val at = b.use(_.unsafePtr.toLong)
+      val second = piece(123455)
+      assertEquals(text, "123456|" * (123456 % 7 + 1))
+      assertEquals((second, b.use(_.unsafePtr.toLong)), (7 * (123455 % 7 + 1), at))
+    finally b.free()
+    end try
+
+  test("fit: a call that returns its total, more than it was given"):
+    val b = NativeBuffer.allocate(16, 16)
+    try
+      val n = b.fit { v =>
+        val total = NativeBufferStub.template(30, v.unsafePtr, v.length)
+        if total > v.length then Fit.need(total) else Fit.done(total)
+      }
+      assertEquals((n, b.use(_(299))), (300, ('a' + (299 / 10) % 26).toByte))
+    finally b.free()
+
+  test("fit: snprintf's length, a byte short of its terminator, and its -1 as a result"):
+    val b = NativeBuffer.allocate(8, 8)
+    try
+      def meta(key: String): Int =
+        val k = CText.of(key).toOption.get
+        b.fit { v =>
+          val n = NativeBufferStub.meta(k.unsafePtr, v.unsafePtr, v.length.toUSize)
+          if n >= v.length then Fit.need(n + 1) else Fit.done(n)
+        }
+      assertEquals(meta("general.name"), 40)
+      assertEquals(b.use(v => CText.decode(v.unsafePtr)), Right("a-model-name-of-forty-bytes-0123456789AB"))
+      assertEquals(meta("no.such"), -1)
+    finally b.free()
+
+  test("fitSpan: a call that reports the elements it needs grows to that many elements"):
+    val b = NativeBuffer.allocate(16, 16)
+    try
+      val text = CText.of("hello, vectors and tokens").toOption.get
+      val n = b.fitSpan[CInt] { v =>
+        val r = NativeBufferStub.tokens(text.unsafePtr, text.length, v.unsafePtr, v.length)
+        if r < 0 then Fit.need(-r) else Fit.done(r)
+      }
+      assertEquals((n, b.length >= 100, b.span[CInt, (Int, Int)](v => (v(0), v(24)))), (25, true, ('h'.toInt, 's'.toInt)))
+    finally b.free()
+
+  test("fit refuses a call that asks for no more room than it had, instead of running it again"):
+    val b = NativeBuffer.allocate(64, 8)
+    val calls = new AtomicInteger(0)
+    try
+      val raised = intercept[IllegalStateException](b.fit { v =>
+        assert(calls.incrementAndGet() == 1, "fit ran again a call that asked for no more room")
+        Fit.need(v.length)
+      })
+      assertEquals(raised.getMessage, "C asked for 64 after being given 64")
+    finally b.free()
+
+  test("fit runs a call again only while it asks for more: four growing asks, then done in the fifth attempt"):
+    val b = NativeBuffer.allocate(8, 8)
+    val calls = new AtomicInteger(0)
+    try
+      val r = b.fit { v =>
+        val k = calls.incrementAndGet()
+        assert(k <= 5, s"attempt $k: fit ran past the asks")
+        if k <= 4 then Fit.need(v.length + 1) else Fit.done(k)
+      }
+      assertEquals((r, calls.get()), (5, 5))
+    finally b.free()
+
+  test("fitSpan refuses a need past what one buffer holds; need refuses no room"):
+    val b = NativeBuffer.allocate(8, 8)
+    try
+      val raised = intercept[IllegalArgumentException](b.fitSpan[Long](_ => Fit.need(Int.MaxValue / 4)))
+      assertEquals(raised.getMessage, "C asked for more room than a buffer holds")
+      assertEquals(intercept[IllegalArgumentException](Fit.need(0)).getMessage, "need takes a positive size")
+    finally b.free()
 end NativeBufferSuite

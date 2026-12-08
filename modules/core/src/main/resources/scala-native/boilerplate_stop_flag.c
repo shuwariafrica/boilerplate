@@ -21,6 +21,7 @@
 
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <string.h>
 
 /*
  * The polls a C library calls through the function pointer and user data `StopFlag` gives it: one relaxed
@@ -34,6 +35,16 @@ static int scalanative_boilerplate_stop_poll_int(void *cell) {
     return atomic_load_explicit((_Atomic int *)cell, memory_order_relaxed) != 0;
 }
 
+// A progress callback: records the fraction in the int after the flag, and answers to go on while the flag is clear.
+static bool scalanative_boilerplate_stop_progress(float progress, void *cell) {
+    int bits;
+    memcpy(&bits, &progress, sizeof bits);
+    atomic_store_explicit((_Atomic int *)cell + 1, bits, memory_order_relaxed);
+    return atomic_load_explicit((_Atomic int *)cell, memory_order_relaxed) == 0;
+}
+
 bool (*scalanative_boilerplate_stop_poll_bool_address(void))(void *) { return &scalanative_boilerplate_stop_poll_bool; }
+
+bool (*scalanative_boilerplate_stop_progress_address(void))(float, void *) { return &scalanative_boilerplate_stop_progress; }
 
 int (*scalanative_boilerplate_stop_poll_int_address(void))(void *) { return &scalanative_boilerplate_stop_poll_int; }

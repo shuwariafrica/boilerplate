@@ -32,8 +32,9 @@ def header(kind: Byte, length: Int): Array[Byte] =
   `copyInto(dst)` copies into a writable view, returning the count, `min(length, dst.length)`. The two views may
   overlap.
 - `apply`, `readBE`, `readLE` and `indexOf` read; `update` (`view(i) = b`), `writeBE` and `writeLE` write.
-  `readBE`/`readLE`/`writeBE`/`writeLE` take `Short`, `Int` or `Long` and allocate nothing; any other type does not
-  compile.
+  `readBE`/`readLE`/`writeBE`/`writeLE` take `Short`, `Int`, `Long`, `Float` or `Double` and allocate nothing; any
+  other type does not compile. A `Float` or `Double` keeps its raw bits, `-0.0` and every NaN payload included, except
+  that Scala.js quiets a signalling `Float` NaN.
 - Those operations trust their bounds: an index or range outside the view raises `IllegalArgumentException`. For a
   range read from untrusted input, `sliceOrError(from, until)` returns `Left(SliceError.OutOfBounds(from, until,
   length))` instead.
@@ -73,13 +74,82 @@ unequal at once, since lengths are taken to be public.
 | Scala.js     | No data-dependent exit in the source; the engine's JIT unverified | Best effort, as on the JVM                          |
 | Scala Native | Bundled C that no optimiser can see through                 | A volatile store the optimiser keeps                      |
 
+## Reading a wire format: `Reader`
+
+`Reader.parse(bytes)(f)` runs `f` on a reader that takes the next bytes at each read, for input whose structure the
+input itself claims. A read the bytes left cannot satisfy ends the whole parse with a `ReadError`, so each read returns
+its value with nothing to unwrap:
+
+```scala
+import boilerplate.*
+
+final case class Header(version: Int, flags: Long, name: String) derives CanEqual
+
+// A u16 version, u32 flags, then a block of a u16 length holding a u16-prefixed name, which must fill it.
+def header(bytes: Slice[Read]): Either[ReadError, Header] =
+  Reader.parse(bytes) { r =>
+    val version = r.readBE[Short]() & 0xffff
+    if version != 1 then r.refuse(s"version $version unsupported")
+    val flags = r.readBE[Int]() & 0xffffffffL
+    val block = r.child(r.readBE[Short]() & 0xffff)
+    val name = block.text(block.readBE[Short]() & 0xffff)
+    block.end()
+    r.end()
+    Header(version, flags, name)
+  }
+```
+
+- `u8`, `readBE[A]` and `readLE[A]` for `Short`, `Int`, `Long`, `Float` and `Double`, `readBE(width)` for an
+  unsigned number of 1 to 8 bytes, `bytes(n)` (a view with the input's permission, no copy), `text(n)` (strict UTF-8),
+  `skip(n)` and `rest()` read; `position` and `remaining` say where the reader is. No read allocates.
+- A read past the bytes left is `ReadError.Truncated(at, needed, available)`; `refuse(detail)`, a negative length,
+  ill-formed text and a width outside 1 to 8 are `Invalid(at, detail)`; `end()` with bytes left is
+  `Trailing(at, remaining)`. `at` counts from the start of the parse's input.
+- `child(n)` reads the next `n` bytes alone, so a length a nested structure claims past its parent is `Truncated`
+  whatever follows in the input. No bound is checked by adding to an offset, so a claimed length near `Int.MaxValue`
+  is refused, never wrapped.
+- A refusal leaves the parse as a control throwable: a `NonFatal` handler inside `f` does not catch it, and a parse
+  inside `f` catches only its own readers' refusals. A reader kept past its parse raises `IllegalStateException`
+  when it next refuses.
+
+## Building bytes: `Writer`
+
+`Writer.build(f)` runs `f` on a writer that appends to memory growing as it needs, and gives the bytes written as a
+view the caller owns:
+
+```scala
+import boilerplate.*
+import boilerplate.codec.Malformed
+
+// The header above: the block's length and the name's are filled in once the name is written.
+def encode(h: Header): Either[Malformed | SliceError.TooLong, Slice[Write]] =
+  Writer.build { w =>
+    w.writeBE[Short](h.version.toShort)
+    w.writeBE[Int](h.flags.toInt)
+    val block = w.reserve(2)
+    val name = w.reserve(2)
+    val n = w.text(h.name)
+    w.writeBE[Short](name, n.toShort)
+    w.writeBE[Short](block, (n + 2).toShort)
+  }
+```
+
+- `u8`, `writeBE[A]` and `writeLE[A]` for the same scalars as `Reader`, `bytes(view)`, and `text(s)`, which returns the
+  bytes it wrote, append. `reserve(n)` appends `n` zero bytes and returns their offset, for `writeBE(offset, v)` or
+  `writeLE(offset, v)` to fill with a `Short`, `Int` or `Long` once it is known; `position` is the count written.
+- An unpaired surrogate in `text` ends the build with `Malformed`, and more than `Int.MaxValue - 8` bytes with
+  `SliceError.TooLong`.
+- The memory starts at 64 bytes, or `build(capacity)(f)`'s, and doubles. A writer kept past its build writes to fresh
+  memory, never the bytes it gave.
+
 ## Enforcing a view's lifetime
 
 The functions that lend a view to a continuation - `Secret.use`, `Secret.fill`, and on Scala Native
-`Slice.borrowing`, `NativeBuffer.use` and `span`; in `boilerplate-effect`, `wiping` and `useEff` - declare it as
-`Slice[P]^`. A file that imports `language.experimental.captureChecking` cannot then let the view, a view re-sliced
-from it, or a closure over it outlive the call. A file without the import compiles as before, so the check is opted
-into per file.
+`Slice.borrowing`, `NativeBuffer.use`, `span` and `fit`; in `boilerplate-effect`, `wiping` and `useEff` - declare it
+as `Slice[P]^`. A file that imports `language.experimental.captureChecking` cannot then let the view, a view
+re-sliced from it, or a closure over it outlive the call. `Reader.parse` and `Writer.build` lend their reader and
+writer the same way, and a view or a child a reader gives cannot leave the parse either. A file without the import
+compiles as before, so the check is opted into per file.
 
 ```scala
 import language.experimental.captureChecking
@@ -121,3 +191,49 @@ def retire(): Unit = key.destroy()
 
 `boilerplate-effect` adds `useEff`, which holds the read guard until the effect the continuation returns completes,
 and `Secret.scoped`, a resource that destroys the secret on release ([Typed effects](effect.md#views-across-an-effect)).
+
+## A set of an enum's cases: `EnumSet`
+
+`EnumSet[E]` holds a set of an enum's cases as one bit a case, for an enum of at most 64 cases with no parameters
+that derives `EnumSet.Cases`:
+
+```scala
+import boilerplate.*
+
+enum Weekday derives CanEqual, EnumSet.Cases:
+  case Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday
+
+val weekend: EnumSet[Weekday] = EnumSet(Weekday.Saturday, Weekday.Sunday)
+def isWorkday(day: Weekday): Boolean = !weekend.contains(day)
+```
+
+- `EnumSet(cases*)`, `EnumSet.empty` and `EnumSet.all` build a set; each needs `Cases`, and `derives EnumSet.Cases`
+  refuses an enum of more than 64 cases at compile time.
+- `contains`, `+`, `-`, `|`, `&`, `&~`, `subsetOf`, `isEmpty`, `nonEmpty` and `size` test and combine; `foreach` and
+  `toList` give the cases in ordinal order. `==` compares by value.
+- None of them allocates: a set is a `Long` at run time, so its `toString`, and that of a case class holding one,
+  shows a number. On Scala Native it links no `java.util.Formatter`, which the library `Set` does.
+
+A C bit mask maps to a set through an `EnumSet.Mask`, each case's bits given by an exhaustive match:
+
+```scala
+import boilerplate.*
+
+enum Event derives CanEqual, EnumSet.Cases:
+  case Readable, Writable, Disconnect, Prioritized
+
+object Event:
+  given mask: EnumSet.Mask[Event] = EnumSet.Mask {
+    case Readable    => 1L
+    case Writable    => 2L
+    case Disconnect  => 4L
+    case Prioritized => 8L
+  }
+
+def received(events: Int): EnumSet[Event] = EnumSet[Event](events.toLong)
+def wanted(events: EnumSet[Event]): Int = events.mask.toInt
+```
+
+- `Mask` refuses, with `IllegalArgumentException`, a case with no bit and two cases sharing one.
+- `EnumSet[E](mask)` leaves out bits no case names; `EnumSet[E](m).mask != m` tells a caller that must know. Where
+  each case's bit is its ordinal's, as here, both directions cost nothing.

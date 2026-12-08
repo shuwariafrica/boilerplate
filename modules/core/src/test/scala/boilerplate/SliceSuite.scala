@@ -130,6 +130,35 @@ class SliceSuite extends munit.FunSuite:
     s.writeLE[Long](0, 0x0a0b0c0d0e0f1011L)
     assertEquals(s.readLE[Long](0), 0x0a0b0c0d0e0f1011L)
 
+  test("readBE / readLE decode Float and Double by their raw bits"):
+    val s = Slice.of(Array[Byte](0x3f, 0xc0.toByte, 0, 0, 0, 0, 0xc0.toByte, 0x3f))
+    assertEquals(s.readBE[Float](0), 1.5f)
+    assertEquals(s.readLE[Float](4), 1.5f)
+    assertEquals(s.readBE[Double](0), java.lang.Double.longBitsToDouble(0x3fc000000000c03fL))
+    assertEquals(s.readLE[Double](0), java.lang.Double.longBitsToDouble(java.lang.Long.reverseBytes(0x3fc000000000c03fL)))
+
+  test("writeBE / writeLE encode Float and Double by their raw bits, -0.0 included"):
+    val s = Slice.of(new Array[Byte](8))
+    s.writeBE[Float](0, -0.0f)
+    assertEquals(s.take(4).toArray.toList, List[Byte](0x80.toByte, 0, 0, 0))
+    s.writeLE[Float](4, 1.5f)
+    assertEquals(s.drop(4).toArray.toList, List[Byte](0, 0, 0xc0.toByte, 0x3f))
+    s.writeBE[Double](0, -2.25)
+    assertEquals(s.toArray.toList, List[Byte](0xc0.toByte, 2, 0, 0, 0, 0, 0, 0))
+    s.writeLE[Double](0, -2.25)
+    assertEquals(s.readLE[Double](0), -2.25)
+    assertEquals(java.lang.Double.doubleToRawLongBits(s.readLE[Double](0)), java.lang.Double.doubleToRawLongBits(-2.25))
+
+  test("a Float or Double read or write past the end raises"):
+    val s = Slice.of(new Array[Byte](7))
+    val _ = intercept[IllegalArgumentException](s.readBE[Double](0))
+    val _ = intercept[IllegalArgumentException](s.readLE[Float](4))
+    val _ = intercept[IllegalArgumentException](s.writeLE[Double](0, 1.0))
+    val _ = intercept[IllegalArgumentException](s.writeBE[Float](4, 1.0f))
+
+  test("TooLong names its size read as unsigned"):
+    assertEquals(SliceError.TooLong(-1L).getMessage, "size 18446744073709551615 does not fit one view")
+
   test("writeBE lays bytes big-endian, writeLE little-endian, honouring the offset"):
     val be = new Array[Byte](6)
     Slice.of(be).writeBE[Int](1, 0x01020304)

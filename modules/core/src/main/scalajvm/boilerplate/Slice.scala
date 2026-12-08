@@ -138,23 +138,27 @@ object Slice:
     /** The index of the first `byte`, or -1 when there is none. */
     def indexOf(byte: Byte): Int = indexOf(byte, 0)
 
-    /** Reads a big-endian `Short`, `Int` or `Long` (per `A`) at `offset`; an out-of-range read
-      * raises.
+    /** Reads a big-endian `Short`, `Int`, `Long`, `Float` or `Double` (per `A`) at `offset`; an
+      * out-of-range read raises.
       */
     inline def readBE[A](offset: Int): A =
       inline erasedValue[A] match
-        case _: Short => beShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Int   => beInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Long  => beLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.readBE reads a Short, Int, or Long")
+        case _: Short  => beShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Int    => beInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Long   => beLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Float  => java.lang.Float.intBitsToFloat(beInt(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => java.lang.Double.longBitsToDouble(beLong(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _         => error("Slice.readBE reads a Short, Int, Long, Float or Double")
 
     /** Reads a little-endian scalar; see [[readBE]]. */
     inline def readLE[A](offset: Int): A =
       inline erasedValue[A] match
-        case _: Short => leShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Int   => leInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Long  => leLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.readLE reads a Short, Int, or Long")
+        case _: Short  => leShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Int    => leInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Long   => leLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Float  => java.lang.Float.intBitsToFloat(leInt(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => java.lang.Double.longBitsToDouble(leLong(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _         => error("Slice.readLE reads a Short, Int, Long, Float or Double")
   end extension
 
   extension (s: Slice[Write]^)
@@ -170,15 +174,17 @@ object Slice:
     def wipe(): Unit =
       java.util.Arrays.fill(s.unsafeArray, s.unsafeOffset, s.unsafeOffset + s.length, 0.toByte)
 
-    /** Writes `value` - a `Short`, `Int` or `Long`, per `A` - big-endian at `offset`; an
-      * out-of-range write raises.
+    /** Writes `value` - a `Short`, `Int`, `Long`, `Float` or `Double`, per `A` - big-endian at
+      * `offset`; an out-of-range write raises.
       */
     inline def writeBE[A](offset: Int, value: A): Unit =
       inline erasedValue[A] match
         case _: Short => putBeShort(s, offset, value.asInstanceOf[Short]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Int   => putBeInt(s, offset, value.asInstanceOf[Int]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Long  => putBeLong(s, offset, value.asInstanceOf[Long]) // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.writeBE writes a Short, Int, or Long")
+        case _: Float => putBeInt(s, offset, java.lang.Float.floatToRawIntBits(value.asInstanceOf[Float])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => putBeLong(s, offset, java.lang.Double.doubleToRawLongBits(value.asInstanceOf[Double])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _ => error("Slice.writeBE writes a Short, Int, Long, Float or Double")
 
     /** Writes a little-endian scalar; see [[writeBE]]. */
     inline def writeLE[A](offset: Int, value: A): Unit =
@@ -186,7 +192,9 @@ object Slice:
         case _: Short => putLeShort(s, offset, value.asInstanceOf[Short]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Int   => putLeInt(s, offset, value.asInstanceOf[Int]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Long  => putLeLong(s, offset, value.asInstanceOf[Long]) // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.writeLE writes a Short, Int, or Long")
+        case _: Float => putLeInt(s, offset, java.lang.Float.floatToRawIntBits(value.asInstanceOf[Float])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => putLeLong(s, offset, java.lang.Double.doubleToRawLongBits(value.asInstanceOf[Double])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _ => error("Slice.writeLE writes a Short, Int, Long, Float or Double")
   end extension
 
   // No early exit: OR-accumulating every byte keeps the time independent of where the bytes differ.

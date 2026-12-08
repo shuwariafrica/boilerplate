@@ -44,6 +44,7 @@ import boilerplate.codec.*
 def strict(bytes: Slice[Read]): Either[Malformed, String] = UTF8.decode(bytes)
 def display(bytes: Slice[Read]): String = UTF8.decodeLenient(bytes)
 def into(text: String, out: Slice[Write]): Either[Malformed | SliceError.OutOfBounds, Int] = UTF8.encode(text, out)
+def bytesOf(text: String): Either[Malformed | SliceError.TooLong, Slice[Write]] = UTF8.encode(text)
 ```
 
 - `decode` refuses ill-formed bytes with the byte index where they stop being well-formed.
@@ -53,6 +54,9 @@ def into(text: String, out: Slice[Write]): Either[Malformed | SliceError.OutOfBo
 - `encode` returns the byte count. A view too short gives `OutOfBounds`, whose `until` is the length needed
   (`Int.MaxValue` when that does not fit an `Int`); an unpaired surrogate gives `Malformed`. Either way the bytes that
   fitted before the refusal stay written.
+- `encode(text)` gives a fresh view of exactly the text's bytes, for a C function that takes a length beside the
+  text. An unpaired surrogate is `Malformed`, where `String.getBytes` writes `?`, and an encoding past `Int.MaxValue`
+  bytes is `SliceError.TooLong`.
 
 Text that arrives in pieces, which may split a character, decodes through `decodeLenient(pending, bytes)`. It returns
 the text up to a trailing sequence that a later piece may complete, and that sequence as the next `pending`:

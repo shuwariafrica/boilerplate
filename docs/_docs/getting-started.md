@@ -10,7 +10,7 @@ cats-effect `IO`.
 
 | Module                       | Platforms        | What it gives you                                                                 |
 |------------------------------|------------------|-----------------------------------------------------------------------------------|
-| `boilerplate`                | JVM, JS, Native  | `OpaqueType`, `TypedError`, `nullable`, `Slice`, `Secret`, `UUID`, `ValueCodec`, `codec`; on Native, `Span`, `NativeBuffer`, `Callbacks`, `StopFlag` |
+| `boilerplate`                | JVM, JS, Native  | `OpaqueType`, `TypedError`, `nullable`, `Slice`, `Reader`, `Writer`, `EnumSet`, `Secret`, `UUID`, `ValueCodec`, `codec`; on Native, `CText`, `Span`, `NativeBuffer`, `Callbacks`, `StopFlag` |
 | `boilerplate-effect`         | JVM, JS, Native  | `Eff` and `EffResource` over cats-effect 3, `Provider`, `Pool`, `RetryPolicy`   |
 | `boilerplate-fs2`            | JVM, JS, Native  | `EffStream` and `EffPipe` over fs2 3                                              |
 | `boilerplate-native`         | Native           | The build target's OS and architecture as compile-time constants                 |

@@ -223,4 +223,26 @@ class UTF8Suite extends munit.FunSuite:
     val into = Slice.of(new Array[Byte](8))
     assertEquals(UTF8.encode("a\uD800b", into).left.map(_.getMessage), Left("unpaired surrogate at index 1"))
     assertEquals(UTF8.encode("\uDC00", into).left.map(_.getMessage), Left("unpaired surrogate at index 0"))
+  test("encode(text) gives every scalar value's UTF-8 bytes in a view of exactly them, which decodes back"):
+    val failed = (0 to 0x10ffff).iterator
+      .filter(cp => cp < 0xd800 || cp > 0xdfff)
+      .filterNot { cp =>
+        val s = String(Character.toChars(cp))
+        UTF8.encode(s).exists(v => v.toArray.sameElements(s.getBytes(StandardCharsets.UTF_8)) && UTF8.decode(v) == Right(s))
+      }
+      .take(8)
+      .toList
+    assertEquals(failed, Nil)
+
+  test("encode(text) refuses every lone surrogate at its index"):
+    val failed =
+      (0xd800 to 0xdfff).filterNot(c => UTF8.encode("ab" + c.toChar.toString).left.map(_.getMessage) == Left("unpaired surrogate at index 2"))
+    assertEquals(failed.toList, Nil)
+
+  test("encode(text) refuses a high surrogate followed by a character that is not a low one"):
+    assertEquals(UTF8.encode("\uD800x").left.map(_.getMessage), Left("unpaired surrogate at index 0"))
+
+  test("encode(text) of text of several widths is its bytes, and of no text the empty view"):
+    assertEquals(UTF8.encode(text).map(_.toArray.toList), Right(encoded.toList))
+    assertEquals(UTF8.encode("").map(_.length), Right(0))
 end UTF8Suite

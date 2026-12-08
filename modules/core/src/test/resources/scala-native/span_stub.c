@@ -40,3 +40,16 @@ int32_t boilerplate_test_tokenize(const char *text, int32_t text_len, int32_t *t
     for (int32_t i = 0; i < text_len; i++) tokens[i] = (int32_t)(unsigned char)text[i] + 1000;
     return text_len;
 }
+
+/* Holds a blob by address, as a database binds one it is told stays valid, and hands that address back. */
+static const void *blob_held = 0;
+static int32_t blob_held_bytes = 0;
+
+void boilerplate_test_blob_bind(const void *data, int32_t bytes) {
+    blob_held = data;
+    blob_held_bytes = bytes;
+}
+
+const void *boilerplate_test_blob(void) { return blob_held; }
+
+int32_t boilerplate_test_blob_bytes(void) { return blob_held_bytes; }

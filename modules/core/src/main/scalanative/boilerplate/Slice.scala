@@ -23,12 +23,14 @@ package boilerplate
 import java.nio.charset.StandardCharsets
 
 import scala.annotation.publicInBinary
+import scala.annotation.unused
 import scala.compiletime.erasedValue
 import scala.compiletime.error
 import scala.language.experimental.captureChecking
 import scala.scalanative.libc.string
 import scala.scalanative.unsafe.CSize
 import scala.scalanative.unsafe.Ptr
+import scala.scalanative.unsafe.Tag
 import scala.scalanative.unsafe.UnsafeRichArray
 import scala.scalanative.unsafe.extern
 import scala.scalanative.unsafe.fromCStringSlice
@@ -90,10 +92,19 @@ object Slice:
   // not enforced and the escape this exists to refuse compiles.
   def borrowing[A](ptr: Ptr[?] | Null, length: Int)(f: Slice[Read]^ => A): A = f(of(ptr, length))
 
+  /** `size` as a view's length, or `TooLong` when it is past `Int.MaxValue`, the most one view
+    * spans: a `size_t` C reports, checked before a view or a buffer is made from it.
+    */
+  def length(size: CSize): Either[SliceError.TooLong, Int] =
+    if size <= Int.MaxValue.toUSize then Right(size.toInt) else Left(SliceError.TooLong(size.toLong))
+
   /** The view of no bytes. Its pointer is not null. */
   val empty: Slice[Write] =
     val backing = new Array[Byte](1)
     new Slice[Write](backing.atUnsafe(0), 0)
+
+  // A view of `length` bytes at `ptr` with permission `P`, for a Span's `bytes`, which keeps the span's permission.
+  private[boilerplate] def view[P <: Read](ptr: Ptr[Byte], length: Int): Slice[P] = new Slice[P](ptr, length)
 
   private def pointer(ptr: Ptr[?] | Null, length: Int): Slice[Write] =
     Check(length >= 0, "slice bounds")
@@ -120,6 +131,19 @@ object Slice:
     def slice(from: Int, until: Int): Slice[P]^{s} =
       Check(0 <= from && from <= until && until <= s.length, "slice bounds")
       new Slice[P](s.unsafePtr + from, until - from)
+
+    /** The same bytes as elements of `A`, in the host's byte order, with the same permission: a
+      * vector C stores as a blob, read in place. Refused as `PartialElement` when the length is not
+      * a whole number of elements, and as `Misaligned` when the address is not a multiple of `A`'s
+      * alignment; copy such bytes into a span's `bytes`.
+      */
+    def span[A](using
+      tag: Tag[A],
+      @unused scalar: Span.Scalar[A]): Either[SliceError.PartialElement | SliceError.Misaligned, Span[A, P]^{s}] =
+      if s.length == 0 then Right(Span.view[A, P](Span.empty[A].unsafePtr, 0))
+      else if s.length % tag.size != 0 then Left(SliceError.PartialElement(s.length, tag.size))
+      else if (s.unsafePtr.toLong & (tag.alignment - 1).toLong) != 0L then Left(SliceError.Misaligned(tag.alignment))
+      else Right(Span.view[A, P](s.unsafePtr.asInstanceOf[Ptr[A]], s.length / tag.size)) // scalafix:ok DisableSyntax.asInstanceOf
   end extension
 
   extension (s: Slice[Read]^)
@@ -180,23 +204,27 @@ object Slice:
     /** The index of the first `byte`, or -1 when there is none. */
     def indexOf(byte: Byte): Int = indexOf(byte, 0)
 
-    /** Reads a big-endian `Short`, `Int` or `Long` (per `A`) at `offset`; an out-of-range read
-      * raises.
+    /** Reads a big-endian `Short`, `Int`, `Long`, `Float` or `Double` (per `A`) at `offset`; an
+      * out-of-range read raises.
       */
     inline def readBE[A](offset: Int): A =
       inline erasedValue[A] match
-        case _: Short => beShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Int   => beInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Long  => beLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.readBE reads a Short, Int, or Long")
+        case _: Short  => beShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Int    => beInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Long   => beLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Float  => java.lang.Float.intBitsToFloat(beInt(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => java.lang.Double.longBitsToDouble(beLong(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _         => error("Slice.readBE reads a Short, Int, Long, Float or Double")
 
     /** Reads a little-endian scalar; see [[readBE]]. */
     inline def readLE[A](offset: Int): A =
       inline erasedValue[A] match
-        case _: Short => leShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Int   => leInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _: Long  => leLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.readLE reads a Short, Int, or Long")
+        case _: Short  => leShort(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Int    => leInt(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Long   => leLong(s, offset).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Float  => java.lang.Float.intBitsToFloat(leInt(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => java.lang.Double.longBitsToDouble(leLong(s, offset)).asInstanceOf[A] // scalafix:ok DisableSyntax.asInstanceOf
+        case _         => error("Slice.readLE reads a Short, Int, Long, Float or Double")
   end extension
 
   extension (s: Slice[Write]^)
@@ -210,15 +238,17 @@ object Slice:
       */
     def wipe(): Unit = if s.length > 0 then Bundled.wipe(s.unsafePtr, s.length.toUSize)
 
-    /** Writes `value` - a `Short`, `Int` or `Long`, per `A` - big-endian at `offset`; an
-      * out-of-range write raises.
+    /** Writes `value` - a `Short`, `Int`, `Long`, `Float` or `Double`, per `A` - big-endian at
+      * `offset`; an out-of-range write raises.
       */
     inline def writeBE[A](offset: Int, value: A): Unit =
       inline erasedValue[A] match
         case _: Short => putBeShort(s, offset, value.asInstanceOf[Short]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Int   => putBeInt(s, offset, value.asInstanceOf[Int]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Long  => putBeLong(s, offset, value.asInstanceOf[Long]) // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.writeBE writes a Short, Int, or Long")
+        case _: Float => putBeInt(s, offset, java.lang.Float.floatToRawIntBits(value.asInstanceOf[Float])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => putBeLong(s, offset, java.lang.Double.doubleToRawLongBits(value.asInstanceOf[Double])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _ => error("Slice.writeBE writes a Short, Int, Long, Float or Double")
 
     /** Writes a little-endian scalar; see [[writeBE]]. */
     inline def writeLE[A](offset: Int, value: A): Unit =
@@ -226,7 +256,9 @@ object Slice:
         case _: Short => putLeShort(s, offset, value.asInstanceOf[Short]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Int   => putLeInt(s, offset, value.asInstanceOf[Int]) // scalafix:ok DisableSyntax.asInstanceOf
         case _: Long  => putLeLong(s, offset, value.asInstanceOf[Long]) // scalafix:ok DisableSyntax.asInstanceOf
-        case _        => error("Slice.writeLE writes a Short, Int, or Long")
+        case _: Float => putLeInt(s, offset, java.lang.Float.floatToRawIntBits(value.asInstanceOf[Float])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _: Double => putLeLong(s, offset, java.lang.Double.doubleToRawLongBits(value.asInstanceOf[Double])) // scalafix:ok DisableSyntax.asInstanceOf
+        case _ => error("Slice.writeLE writes a Short, Int, Long, Float or Double")
   end extension
 
   // Every scalar check: `o + width` is never formed, so an offset near Int.MaxValue cannot wrap past it.

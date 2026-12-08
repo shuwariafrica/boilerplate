@@ -7,6 +7,42 @@ title: C bindings on Scala Native
 `boilerplate` on Scala Native, and `boilerplate-native` for the build target. [Byte views and secrets](bytes.md)
 covers `Slice` itself.
 
+## Text for C: `CText`
+
+`CText.of(text)` is text as a C function that reads to the terminator reads it: the UTF-8 bytes and one NUL, with no
+NUL inside. It refuses, at the first character that fails, U+0000 as `CText.EmbeddedNul(index)`, which C would read as
+the end, and an unpaired surrogate as `Malformed`, which Scala Native's `toCString` passes through or writes as `?`.
+
+```scala
+import scala.scalanative.unsafe.*
+import boilerplate.*
+import boilerplate.codec.Malformed
+
+def rename(from: String, to: String): Either[Malformed | CText.EmbeddedNul | SliceError.TooLong, CInt] =
+  for f <- CText.of(from); t <- CText.of(to) yield uv_fs_rename(f.unsafePtr, t.unsafePtr)
+
+def version(): Either[Malformed | SliceError.TooLong, String] = CText.decode(sqlite3_libversion())
+```
+
+- The bytes live in a collector array the `CText` keeps reachable, with no `Zone` to close: pass `unsafePtr` as an
+  argument to the call that reads it. An argument stays reachable while an `@blocking` call runs.
+- `length` counts the bytes before the terminator, and `bytes` views them, for a function that takes a length beside
+  the text. Under `strictEquality`, `==` between two does not compile.
+- `CText.decode(ptr)` reads a NUL-terminated string C hands over, refusing bytes that are not well-formed UTF-8 as
+  `Malformed`, where `fromCString` replaces them. A `NULL` raises `IllegalArgumentException`: test for it first where C
+  returns one for absent text.
+
+`Slice.length(size)` checks a `size_t` C reports before a view or a buffer is made from it, refusing one past
+`Int.MaxValue`, the most one view spans, as `SliceError.TooLong`, where `toInt` would wrap it:
+
+```scala
+import scala.scalanative.unsafe.*
+import boilerplate.*
+
+def contents(buf: Ptr[GitBuf]): Either[SliceError.TooLong, Array[Byte]] =
+  Slice.length(buf._3).map(n => Slice.borrowing(buf._1, n)(_.toArray))
+```
+
 ## Views over C memory
 
 `Slice.of(ptr, length)` views bytes C owns, read-only; `Slice.writable(ptr, length)` views memory the caller may write,
@@ -31,6 +67,27 @@ def argmax(values: Span[Float, Read]): Int =
 - A view of one or more bytes of an array keeps the array reachable while the view is.
 - `Span` indexing is inline and bounds-checked, so a loop over a `Span` costs what one over the pointer does, plus the
   check.
+
+`slice.span[A]` reads bytes in place as elements of `A`, in the host's byte order and with the view's permission, and
+`span.bytes` sees elements as bytes, so a vector moves between C libraries with no copy:
+
+```scala
+import scala.scalanative.unsafe.*
+import boilerplate.*
+
+def bind(stmt: Ptr[Byte], embedding: Span[Float, Read]): CInt =
+  val blob = embedding.bytes
+  sqlite3_bind_blob(stmt, 1, blob.unsafePtr, blob.length, null)
+
+def column(stmt: Ptr[Byte]): Either[SliceError.PartialElement | SliceError.Misaligned, Span[Float, Read]] =
+  Slice.of(sqlite3_column_blob(stmt, 0), sqlite3_column_bytes(stmt, 0)).span[Float]
+```
+
+- `span` takes `Short`, `Int`, `Long`, `Float` and `Double`, each a value for any bits; another element type does not
+  compile. It refuses a length that is not a whole number of elements as `PartialElement` and an address that is not
+  a multiple of the element's alignment as `Misaligned`. Bytes that are misaligned copy into a span's `bytes` with
+  `copyInto`.
+- `bytes` raises for a span past `Int.MaxValue` bytes.
 
 `Slice.borrowing(ptr, length)(f)` lends a read view to `f` alone. A binding that hands C's memory to its own callers
 lends it the same way, so callers who enable capture checking cannot keep the view past the C call's guarantee:
@@ -89,6 +146,37 @@ def submit(tokens: Array[Int]): CInt =
 - The memory comes from the collector's heap, which Scala Native does not return to the operating system: a process
   keeps the high-water mark of its buffers.
 - `boilerplate-effect` adds `NativeBuffer.scoped(length, alignment)`, a resource freeing the buffer on release.
+
+### Room C reports it needs: `grow` and `fit`
+
+`grow(length)` makes the buffer hold at least `length` bytes, keeping its bytes; it doubles where that is more than
+asked. `fit(attempt)` runs a C call over the whole buffer, and where the call reports with `Fit.need(n)` that it needs
+`n` bytes, more than it was given, grows the buffer and runs it again; it returns what the call reports with
+`Fit.done(n)`. `fitSpan[A]` does the same over the buffer's elements, `need` counting elements.
+
+```scala
+import scala.scalanative.unsafe.*
+import boilerplate.*
+import boilerplate.NativeBuffer.Fit
+
+val piece: NativeBuffer = NativeBuffer.allocate(64, 16)
+
+def text(vocab: Ptr[Byte], token: CInt): String =
+  val n = piece.fit { v =>
+    val n = llama_token_to_piece(vocab, token, v.unsafePtr, v.length, 0, false)
+    if n < 0 then Fit.need(-n) else Fit.done(n)
+  }
+  piece.use(v => new String(v.take(n).toArray, "UTF-8"))
+```
+
+- Growing moves the bytes and wipes the memory they left, so an address C was given before is no longer the buffer's:
+  grow only when C holds none. A view kept from before reads its own wiped memory.
+- `grow`, and `fit` where it grows, raise `IllegalStateException` while a view is in use on any thread, and once the
+  buffer is freed: a buffer C calls fill through `fit` is one thread's at a time.
+- `fit` raises where a call asks for no more room than it was given, instead of running it again, and where it asks
+  for more than one buffer holds.
+- On a grown buffer, `fit` allocates nothing of its own. An attempt written as a lambda at the call site is a function
+  object Scala Native allocates each time the expression runs; a hot loop makes it once.
 
 ## Callbacks from C: `Callbacks`
 
@@ -151,8 +239,8 @@ Measured on GitHub-hosted runners, in nanoseconds per callback:
 
 What a binding controls:
 
-- A callback that only asks whether to stop - ggml's abort callback, SQLite's progress handler used as a cancel - is
-  `StopFlag`'s bundled poll, which enters no Scala.
+- A callback that only asks whether to stop - ggml's abort callback, SQLite's progress handler used as a cancel,
+  llama's model-load progress callback - is `StopFlag`'s bundled poll, which enters no Scala.
 - Where the binding sets how often C calls back, set the rate so that the entry is small against the work between
   callbacks.
 - Declare an extern call `@blocking` when it may run long: collections proceed during it, but each callback inside
@@ -167,7 +255,9 @@ What a binding controls:
 A blocking C call cannot be interrupted, so cancelling the fibre that runs it waits for the call to return.
 `StopFlag()` is a request to stop that C reads through `StopFlag.poll`, a bundled C function of one load that enters
 no Scala. The poll's type follows the callback the library declares: `CFuncPtr1[CVoidPtr, CInt]` for SQLite's
-`int (*)(void *)`, `CFuncPtr1[CVoidPtr, CBool]` for ggml's `bool (*)(void *)`. `flag.toPtr` is its user data.
+`int (*)(void *)` and `CFuncPtr1[CVoidPtr, CBool]` for ggml's `bool (*)(void *)`, which answer stop once the flag is
+set, and `CFuncPtr2[CFloat, CVoidPtr, CBool]` for llama's model-load progress callback, which answers go on while the
+flag is clear. Another type does not compile. `flag.toPtr` is its user data.
 
 ```scala
 import scala.scalanative.unsafe.*
@@ -193,6 +283,9 @@ def step(stmt: Ptr[Byte], flag: StopFlag): IO[CInt] =
   that polls it, so the context is released first.
 - The period, 1000 above, trades an indirect call every that many SQLite virtual machine instructions against how soon a
   cancel lands.
+- The progress poll records the fraction each callback reports, which `flag.progress` reads on any thread: a model
+  load of tens of gigabytes shows how far it has gone with no callback into Scala. It reads 0 before any load, and the
+  last load's fraction until the next load's first callback; `clear()` leaves it.
 
 ## The build target: `boilerplate-native`
 

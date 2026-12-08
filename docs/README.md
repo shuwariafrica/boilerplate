@@ -10,7 +10,7 @@ cats-effect `IO`.
 
 | Module                       | Platforms        | What it gives you                                                                 |
 |------------------------------|------------------|-----------------------------------------------------------------------------------|
-| `boilerplate`                | JVM, JS, Native  | `OpaqueType`, `TypedError`, `nullable`, `Slice`, `Secret`, `UUID`, `ValueCodec`, `codec`; on Native, `Span`, `NativeBuffer`, `Callbacks`, `StopFlag` |
+| `boilerplate`                | JVM, JS, Native  | `OpaqueType`, `TypedError`, `nullable`, `Slice`, `Reader`, `Writer`, `EnumSet`, `Secret`, `UUID`, `ValueCodec`, `codec`; on Native, `CText`, `Span`, `NativeBuffer`, `Callbacks`, `StopFlag` |
 | `boilerplate-effect`         | JVM, JS, Native  | `Eff` and `EffResource` over cats-effect 3, `Provider`, `Pool`, `RetryPolicy`   |
 | `boilerplate-fs2`            | JVM, JS, Native  | `EffStream` and `EffPipe` over fs2 3                                              |
 | `boilerplate-native`         | Native           | The build target's OS and architecture as compile-time constants                 |
@@ -76,11 +76,12 @@ def received(text: String): Either[OrderIdError, OrderId] = OrderId.of(text)
 - [Validated values](@SITE@values.html) - `OpaqueType`, `ValueCodec`, `UUID`.
 - [Typed errors](@SITE@errors.html) - `TypedError`, how typed errors compare, `ErrorTest`.
 - [Nulls](@SITE@nulls.html) - eliminating `A | Null` under explicit nulls.
-- [Byte views and secrets](@SITE@bytes.html) - `Slice`, `Secret`, and enforcing a view's lifetime.
+- [Byte views and secrets](@SITE@bytes.html) - `Slice`, `Reader`, `Writer`, `Secret`, `EnumSet`, and enforcing a view's
+  lifetime.
 - [Text and byte codecs](@SITE@codecs.html) - UTF-8 with streaming decode, percent-encoding, Hex, Base32, Base64, ASCII,
   plain decimals.
-- [C bindings on Scala Native](@SITE@native-interop.html) - views over C memory, `NativeBuffer`, `Callbacks`, `StopFlag`,
-  `Platform`.
+- [C bindings on Scala Native](@SITE@native-interop.html) - `CText`, views over C memory, `NativeBuffer`, `Callbacks`,
+  `StopFlag`, `Platform`.
 - [Typed effects](@SITE@effect.html) - `Eff`, its error channel, cats interop.
 - [Resources, wiring, retry and pools](@SITE@resources.html) - `EffResource`, `Provider`, `RetryPolicy`, `Pool`.
 - [Streams](@SITE@streams.html) - fs2 over the typed channel.

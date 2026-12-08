@@ -20,6 +20,7 @@
  */
 package boilerplate
 
+import scala.annotation.implicitNotFound
 import scala.language.experimental.captureChecking
 import scala.reflect.ClassTag
 import scala.scalanative.libc.string
@@ -86,6 +87,23 @@ object Span:
   // One 16-byte block every element type's empty view points into: its pointer is never read.
   private val emptyBacking = new Array[Long](2)
 
+  /** The element types bytes C hands over can be read as: `Short`, `Int`, `Long`, `Float` and
+    * `Double`, each valid for any bits. A pointer, a `Boolean` or a struct read from such bytes
+    * could hold a value no such type has.
+    */
+  @implicitNotFound("A Slice reads as a span of Short, Int, Long, Float or Double elements, whose every bit pattern is a value")
+  sealed trait Scalar[A]
+
+  object Scalar:
+    given short: Scalar[Short] = new Scalar[Short] {}
+    given int: Scalar[Int] = new Scalar[Int] {}
+    given long: Scalar[Long] = new Scalar[Long] {}
+    given float: Scalar[Float] = new Scalar[Float] {}
+    given double: Scalar[Double] = new Scalar[Double] {}
+
+  // A span of `length` elements at `ptr` with permission `P`, for a Slice's `span`, which keeps the view's permission.
+  private[boilerplate] def view[A, P <: Read](ptr: Ptr[A], length: Int): Span[A, P] = new Span[A, P](ptr, length)
+
   private def whole[A](array: Array[A], length: Int): Span[A, Write] =
     if length == 0 then empty[A] else new Span[A, Write](array.atUnsafe(0), length)
 
@@ -113,6 +131,15 @@ object Span:
     def slice(from: Int, until: Int)(using Tag[A]): Span[A, P]^{s} =
       Check(0 <= from && from <= until && until <= s.length, "slice bounds")
       new Span[A, P](s.unsafePtr + from.toLong, until - from)
+
+    /** The same memory as bytes, with the same permission: an embedding or a built vector handed to
+      * C as a blob. Requires the elements to span at most `Int.MaxValue` bytes, the most one view
+      * spans.
+      */
+    def bytes(using tag: Tag[A]): Slice[P]^{s} =
+      val n = s.length.toLong * tag.size
+      Check(n <= Int.MaxValue, "span past Int.MaxValue bytes")
+      Slice.view[P](s.unsafePtr.asInstanceOf[Ptr[Byte]], n.toInt) // scalafix:ok DisableSyntax.asInstanceOf
   end extension
 
   extension [A](s: Span[A, Read]^)

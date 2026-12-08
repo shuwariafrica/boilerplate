@@ -132,6 +132,29 @@ val `boilerplate-c-held-stop-flags` =
     .settings(libraryDependencies ++= testDependencies.value)
     .settings(publish / skip := true)
 
+// Unpublished for the same reason: text only C reads during a call, and C's own text table as the control, under the
+// heap of a process of its own (CHeldTextSuite).
+val `boilerplate-c-held-texts` =
+  project
+    .in(file("modules/c-held-texts"))
+    .enablePlugins(SNXPlugin)
+    .dependsOn(boilerplate.snxNative(scala3))
+    .settings(boilerplateModule)
+    .settings(libraryDependencies ++= testDependencies.value)
+    .settings(publish / skip := true)
+    .settings(nativeTestHeap := "64m")
+
+// Unpublished for the same reason: grown buffers only C holds (CHeldGrownBufferSuite).
+val `boilerplate-c-held-grown-buffers` =
+  project
+    .in(file("modules/c-held-grown-buffers"))
+    .enablePlugins(SNXPlugin)
+    .dependsOn(boilerplate.snxNative(scala3))
+    .settings(boilerplateModule)
+    .settings(libraryDependencies ++= testDependencies.value)
+    .settings(publish / skip := true)
+    .settings(nativeTestHeap := "64m")
+
 // Unpublished, so its registries fill to Capacity in a process of its own, whose heap cap is about twice
 // the binary's measured peak resident set (1.56 GiB).
 val `boilerplate-callback-capacity` =
@@ -170,7 +193,14 @@ val `boilerplate-aggregate` =
     .snxPlatform(
       Seq(scala3),
       Seq.empty,
-      _.aggregate(`boilerplate-native`, `boilerplate-c-held-buffers`, `boilerplate-c-held-stop-flags`, `boilerplate-callback-capacity`)
+      _.aggregate(
+        `boilerplate-native`,
+        `boilerplate-c-held-buffers`,
+        `boilerplate-c-held-stop-flags`,
+        `boilerplate-c-held-texts`,
+        `boilerplate-c-held-grown-buffers`,
+        `boilerplate-callback-capacity`
+      )
     )
     .aggregate(boilerplate)
     .aggregate(`boilerplate-effect`)
