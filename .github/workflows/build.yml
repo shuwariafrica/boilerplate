@@ -209,6 +209,21 @@ jobs:
           "set LocalProject(\"boilerplateNative\") / SNX.gc := scala.scalanative.build.GC.${{ matrix.gc }}"
           "boilerplateNative/Test/testOnly boilerplate.SliceLivenessSuite"
 
+      # Boehm counts every byte allocated, so the cost of an Eff.delay step is measured on this lane alone.
+      - name: Test the bytes an Eff.delay step allocates
+        if: matrix.gc == 'boehm'
+        shell: bash
+        run: >-
+          sbt --server
+          "set LocalProject(\"boilerplate-effectNative\") / SNX.gc := scala.scalanative.build.GC.boehm"
+          "boilerplate-effectNative/Test/testOnly boilerplate.effect.DelayCostSuite"
+
+      # EnumSet has no code of its own per target, so one target's link shows what it links.
+      - name: Check that a program using EnumSet links no Formatter
+        if: matrix.target == 'linux-x86_64' && matrix.gc == ''
+        shell: bash
+        run: sbt --server "boilerplate-formatter-free/checkFormatterFree"
+
       # Stage native artefacts UNSIGNED on a release tag; the release job signs the merged tree centrally
       # on Linux (the Windows VS2026 images have no gpg). Each artefact is published from exactly one
       # place: every native job emits its own classified boilerplate-native jar (a unique OS/arch

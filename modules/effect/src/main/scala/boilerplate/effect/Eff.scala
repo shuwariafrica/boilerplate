@@ -152,11 +152,7 @@ object Eff extends EffInstances:
     * each time the effect runs, as one `IO.delay` step: a `Left` is raised from inside it, so `E`
     * must be non-fatal, as every `TypedError` is.
     */
-  inline def delay[E <: Throwable, A](inline ea: Either[E, A]): Eff[E, A] =
-    IO.delay(ea match
-      case Right(a) => a
-      case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
-    )
+  inline def delay[E <: Throwable, A](inline ea: Either[E, A]): Eff[E, A] = IO.delay(decided(ea))
 
   /** Suspends a synchronous side effect as a success value; for typed errors use [[delay]]. */
   def suspend[A](thunk: => A): UEff[A] = IO.delay(thunk)
@@ -164,11 +160,10 @@ object Eff extends EffInstances:
   /** As [[delay]], on the blocking thread pool - for synchronous work that blocks a thread. A
     * blocking step cannot be interrupted: to make cancellation reach it, pair it with `cancelable`.
     */
-  inline def blocking[E <: Throwable, A](inline ea: Either[E, A]): Eff[E, A] =
-    IO.blocking(ea match
-      case Right(a) => a
-      case Left(e)  => throw e // scalafix:ok DisableSyntax.throw
-    )
+  inline def blocking[E <: Throwable, A](inline ea: Either[E, A]): Eff[E, A] = IO.blocking(decided(ea))
+
+  // The value `ea` decides, a `Left` raised, with no Either built where `ea` ends in `Right(...)` or `Left(...)`.
+  private inline def decided[E <: Throwable, A](inline ea: Either[E, A]): A = ${ Decided.value('ea) }
 
   /** As [[suspend]], on the blocking thread pool - for synchronous work that blocks a thread. */
   def suspendBlocking[A](thunk: => A): UEff[A] = IO.blocking(thunk)

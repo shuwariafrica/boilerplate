@@ -41,8 +41,11 @@ object StopFlagHarness:
   def sf_call_int(poll: CFuncPtr1[CVoidPtr, CInt], data: CVoidPtr): CInt = extern
   @blocking def sf_compute(poll: CFuncPtr1[CVoidPtr, CBool], data: CVoidPtr, nodes: Long, workNs: Long): Long = extern
   @blocking def sf_compute_int(poll: CFuncPtr1[CVoidPtr, CInt], data: CVoidPtr, steps: Long, workNs: Long): Long = extern
+  @blocking def sf_load(progress: CFuncPtr2[CFloat, CVoidPtr, CBool], data: CVoidPtr, tensors: Long, workNs: Long): CBool = extern
+  def sf_stopped_at(): Long = extern
   def sf_watch_start(poll: CFuncPtr1[CVoidPtr, CBool], data: CVoidPtr): CVoidPtr = extern
   @blocking def sf_watch_join(w: CVoidPtr): Long = extern
+end StopFlagHarness
 
 class StopFlagSuite extends CatsEffectSuite:
   import StopFlagHarness.*
@@ -99,6 +102,22 @@ class StopFlagSuite extends CatsEffectSuite:
         assert(!flag.isSet)
       }
       .guarantee(IO(flag.free()))
+
+  test("cancelling a model load's fiber stops the load at its next tensor, the fraction recorded and the flag clear after"):
+    val flag = StopFlag()
+    val load = IO.blocking(sf_load(StopFlag.poll, flag.toPtr, 100000L, NodeNs)).cancelable(IO(flag.set())).guarantee(IO(flag.clear()))
+    (for
+      fiber <- load.start
+      _ <- IO.sleep(50.millis)
+      _ <- fiber.cancel
+      outcome <- fiber.join
+    yield
+      val at = sf_stopped_at()
+      assert(outcome.isCanceled, outcome.toString)
+      assert(at > 0L && at < 100000L, s"stopped at tensor ${at.toString} of 100000")
+      assertEquals(flag.progress, at.toFloat / 100000f)
+      assert(!flag.isSet)
+    ).guarantee(IO(flag.free()))
 
   test("after a cancel, a call outside the recipe on the same flag runs to its end, and so does the next call"):
     val flag = StopFlag()
