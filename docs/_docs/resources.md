@@ -137,20 +137,63 @@ val resetting: EffResource[Nothing, Pool[DbError, Db]] =
   )
 ```
 
+`Pool.keyed` keeps entries apart by a key, such as the host a connection reaches, building an entry of key `k` with
+`create(k)`, and a lease names its key:
+
+```scala
+final case class Host(name: String, port: Int)
+
+val clients: EffResource[Nothing, Pool.Keyed[Host, NetError, Socket]] =
+  Pool.keyed(
+    (host: Host) => EffResource.make(dial(host))(hangUp),
+    Pool.Config(4).withTotal(64).withIdleTimeout(90.seconds),
+    Pool.Hooks.healthy((socket, age) => if age.idle < 30.seconds then Eff.succeed(true) else ping(socket))
+  )
+
+val answer: Eff[NetError | Pool.Exhausted, Reply] =
+  clients.use(p => p.lease(Host("db-1", 5432)).use(socket => send(socket, query)))
+```
+
 - A lease fails with the factory's own error or with `Pool.Exhausted`, and nothing else. Under `Exhaustion.Fail`, the
   default, an exhausted pool raises at once; under `Exhaustion.Wait(deadline)` the lease waits and raises at the
-  deadline.
+  deadline. A waiting lease that is cancelled leaves at once.
+- `Pool.Config(capacity)` bounds the entries of each key, idle ones counted, and `withTotal(n)` bounds them across
+  keys; a keyed pool has no bound across keys unless it is set. A pool with no key has one bound, the smaller of the
+  two.
+- A lease of a key under its bound, at the total bound, destroys another key's longest-idle entry and builds its own
+  rather than waiting (`Pool.Reason.Displaced`). Waiting leases are served in the order they arrived, each as soon as
+  there is room for its key.
 - An entry returns on release after success, a typed failure and cancellation alike. A typed failure during use does
   not mark the entry broken; `p.invalidate(entry)` does, and the entry is destroyed when its lease releases it.
 - The pool runs no background fibre and no timer. An idle entry past its idle timeout, or one its health check
-  refuses, is destroyed when a lease next reaches for it, and no such entry is ever lent.
-- `Pool.Hooks.healthy(f)` checks an idle entry before lending it. `Pool.Hooks.reset(f)` runs as an entry comes back,
-  before any waiting lease can receive it, so a statement's read transaction ends while the entry sits idle. `false`
-  from either destroys the entry; a reset that raises destroys it, and the defect propagates from the releasing lease.
-  `withHealthy` and `withReset` add the other hook.
+  refuses, is destroyed when a lease next reaches for it, and no such entry is ever lent. `Pool.sweep(p)` destroys
+  every idle entry past the timeout across keys, and forgets keys left with no entry: a program whose idle entries hold
+  sockets runs it on its own schedule.
+
+```scala
+import cats.effect.IO
+
+def sweeping(p: Pool.Keyed[Host, NetError, Socket]): IO[Nothing] =
+  (IO.sleep(1.minute) *> Pool.sweep(p).absolve).foreverM
+```
+
+- `Pool.Hooks.healthy(f)` checks an idle entry before lending it. `f` takes the entry, or the entry and its
+  `Pool.Age`: how long it has sat idle and how long it has lived, for a probe run only after an idle spell, or an
+  entry retired past an age. A check that raises or is cancelled destroys the entry, since a probe cut off part-way can
+  leave a connection mid-exchange, and a raised defect propagates from the lease.
+- `Pool.Hooks.reset(f)` runs as an entry comes back, before any waiting lease can receive it, so a statement's read
+  transaction ends while the entry sits idle. `false` from either hook destroys the entry; a reset that raises destroys
+  it, and the defect propagates from the releasing lease. `withHealthy` and `withReset` add the other hook.
+- A finaliser that raises does so to whoever ended its entry: the releasing lease, `Pool.sweep`, or the pool's close.
+  A sweep and a close destroy every entry they take and raise the first defect after. An entry a lease discards on its
+  way to another - expired, refused, displaced - sends its finaliser's defect to the failure reporter of the execution
+  context the lease runs on, and the lease goes on. Either way the entry's place is given back.
 - When the pool's own scope ends, idle entries are destroyed, and each lent entry is destroyed when its lease releases
   it. A lease from a closed pool raises `IllegalStateException`.
 - The pooled type is a reference type (`A <: AnyRef`), since entries are tracked by identity; an opaque handle over a
-  reference declares `<: AnyRef` to be poolable.
-- `Pool.Config(capacity).withObserver(f)` reports each `Pool.Event`, and `Pool.stats(p)` counts idle, lent and waiting.
+  reference declares `<: AnyRef` to be poolable. Keys compare by `equals` and `hashCode`.
+- `Pool.keyed` builds a `Pool.Keyed[K, E, A]`, and `Pool[E, A]` is the keyed pool whose key is `Unit`, so a function
+  written over `Pool.Keyed`, as `Pool.stats`, `Pool.sweep` and `invalidate` are, takes either.
+- `Pool.Config(capacity).withObserver(f)` reports each `Pool.Event`. `Pool.stats(p)` counts idle, lent and waiting
+  across keys, and `Pool.stats(p, key)` for one key.
 - Retrying entry creation is `EffResource.retry` on the factory; the pool has no retry setting of its own.

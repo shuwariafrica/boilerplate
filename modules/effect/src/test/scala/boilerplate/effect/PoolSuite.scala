@@ -292,9 +292,9 @@ class PoolSuite extends CatsEffectSuite:
     assert(
       scala.compiletime.testing
         .typeCheckErrors(
-          "boilerplate.effect.Pool.Config(0, boilerplate.effect.Pool.Exhaustion.Fail, None, (_: boilerplate.effect.Pool.Event) => cats.effect.IO.unit)"
+          "boilerplate.effect.Pool.Config(0, 0, boilerplate.effect.Pool.Exhaustion.Fail, None, (_: boilerplate.effect.Pool.Event) => cats.effect.IO.unit)"
         )
-        .exists(_.message.contains("(Int, boilerplate.effect.Pool.Exhaustion, None.type,"))
+        .exists(_.message.contains("(Int, Int, boilerplate.effect.Pool.Exhaustion, None.type,"))
     )
     assert(
       scala.compiletime.testing

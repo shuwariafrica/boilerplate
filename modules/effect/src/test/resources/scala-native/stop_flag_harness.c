@@ -38,8 +38,8 @@
 
 /*
  * Stand-ins for the C libraries that poll a stop flag: ggml's CPU compute, which polls on the calling thread
- * after each graph node, a statement loop polling as SQLite's progress handler does, and a library's own
- * thread. Threads and the clock come from each operating system's own calls.
+ * after each graph node, a statement loop polling as SQLite's progress handler does, a model load reporting its
+ * progress as llama's does, and a library's own thread. Threads and the clock come from each operating system's own calls.
  */
 
 typedef bool (*sf_poll_bool)(void *);
@@ -100,6 +100,28 @@ int64_t sf_compute_int(sf_poll_int poll, void *data, int64_t steps, int64_t work
 }
 
 int64_t sf_last_ran(void) { return atomic_load(&sf_ran); }
+
+typedef bool (*sf_progress)(float, void *);
+
+/* A model load, as llama's loader reports it: the callback before each tensor with the fraction loaded, the load
+ * stopped at the first `false`, and the callback with 1.0 at the end. Keeps the tensor it stopped at, or -1, for
+ * sf_stopped_at. */
+static _Atomic int64_t sf_stopped;
+
+bool sf_load(sf_progress progress, void *data, int64_t tensors, int64_t work_ns) {
+    sf_progress volatile p = progress;
+    atomic_store(&sf_stopped, -1);
+    for (int64_t i = 0; i < tensors; i++) {
+        if (!p((float)i / (float)tensors, data)) {
+            atomic_store(&sf_stopped, i);
+            return false;
+        }
+        sf_work(work_ns);
+    }
+    return p(1.0f, data);
+}
+
+int64_t sf_stopped_at(void) { return atomic_load(&sf_stopped); }
 
 /* A library's own thread, never admitted to the Scala runtime: polls until the flag answers stop. */
 typedef struct {

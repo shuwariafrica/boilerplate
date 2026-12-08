@@ -167,6 +167,18 @@ val `boilerplate-callback-capacity` =
     .settings(publish / skip := true)
     .settings(nativeTestHeap := "3g")
 
+// Unpublished: a program using EnumSet with no test framework, which links the Formatter itself, so that
+// checkFormatterFree sees only what EnumSet links.
+val `boilerplate-formatter-free` =
+  project
+    .in(file("modules/formatter-free"))
+    .enablePlugins(SNXPlugin)
+    .dependsOn(boilerplate.snxNative(scala3))
+    .settings(boilerplateModule)
+    .settings(publish / skip := true)
+    .settings(SNX.deliverable := Executable)
+    .settings(FormatterFree.settings)
+
 // The documentation site. Unidoc reads the JVM modules: Scaladoc takes one platform's classpath, and the JVM's is the
 // shared API.
 val docs =

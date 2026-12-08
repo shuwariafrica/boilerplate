@@ -181,6 +181,63 @@ class EffSuite extends CatsEffectSuite:
       assertEquals(l, Left(Closed))
       assertEquals(s, Right(42))
 
+  // A status code's step, as a binding writes one helper for every call.
+  private inline def stepped(rc: Int): Either[IOError, Int] = if rc >= 0 then Right(rc) else Left(Failed(rc))
+
+  private def code(n: Int): Int = n
+
+  test("delay decides both sides of an if"):
+    for
+      a <- run(Eff.delay[IOError, Int](if code(1) == 1 then Right(10) else Left(Failed(1))))
+      b <- run(Eff.delay[IOError, Int](if code(2) == 1 then Right(10) else Left(Failed(2))))
+    yield assertEquals((a, b), (Right(10), Left(Failed(2))))
+
+  test("delay decides a match by its guards, and matches a case's held Either as built"):
+    val held: Either[IOError, Int] = Left(Closed)
+    def step(rc: Int, strict: Boolean) = Eff.delay[IOError, Int](code(rc) match
+      case 100           => Right(5)
+      case 300 if strict => Left(Failed(300))
+      case _             => held)
+    for
+      a <- run(step(100, false))
+      b <- run(step(300, true))
+      c <- run(step(300, false))
+    yield assertEquals((a, b, c), (Right(5), Left(Failed(300)), Left(Closed)))
+
+  test("delay matches an Either held in a value as built"):
+    val held: Either[IOError, Int] = Left(Failed(9))
+    run(Eff.delay(held)).map(r => assertEquals(r, Left(Failed(9))))
+
+  test("delay decides an ascribed Either, and one an inline helper builds, as written"):
+    for
+      a <- run(Eff.delay[IOError, Int]((if code(1) == 1 then Right(7) else Left(Failed(1))): Either[IOError, Int]))
+      b <- run(Eff.delay[IOError, Int](stepped(code(3))))
+      c <- run(Eff.delay[IOError, Int](stepped(code(-3))))
+    yield assertEquals((a, b, c), (Right(7), Right(3), Left(Failed(-3))))
+
+  test("an exception thrown inside delay is a defect, not a typed failure"):
+    Eff
+      .delay[IOError, Int](throw IllegalStateException("boom")) // scalafix:ok DisableSyntax.throw
+      .catchAll(_ => Eff.succeed(-1))
+      .absolve
+      .attempt
+      .map {
+        case Left(_: IllegalStateException) => ()
+        case other                          => fail("expected the defect, got " + other.toString)
+      }
+
+  test("blocking decides both sides of an if, as delay does"):
+    for
+      a <- run(Eff.blocking[IOError, Int](if code(1) > 0 then Right(5) else Left(Failed(5))))
+      b <- run(Eff.blocking[IOError, Int](if code(-1) > 0 then Right(5) else Left(Failed(5))))
+    yield assertEquals((a, b), (Right(5), Left(Failed(5))))
+
+  test("delay refuses a Left outside its declared channel"):
+    val errors = scala.compiletime.testing.typeCheckErrors(
+      """boilerplate.effect.Eff.delay[boilerplate.effect.IOError, Int](Left(new RuntimeException("x")))"""
+    )
+    assert(errors.exists(e => e.message.contains("RuntimeException") && e.message.contains("IOError")), errors.map(_.message).toString)
+
   test("defer delays evaluation until run"):
     var evaluated = false // scalafix:ok DisableSyntax.var
     val eff = Eff.defer[IOError, Int] { evaluated = true; Eff.succeed(42) }
