@@ -68,6 +68,7 @@ object CompileFixtures:
       val failures = classpathFailure ++
         escapes("native", nativeCp, nativeEscapeSource, nativeEscapes) ++
         escapes("effect", effectCp, effectEscapeSource, effectEscapes) ++
+        escapes("reader", coreTestCp, readerEscapeSource, readerEscapes) ++
         exact("related", consumerCp, relatedRows) ++
         exact("lax", consumerCp, laxRows, gateOptions.filterNot(_ == strictEquality)) ++
         exact("opaque", consumerCp, List(deadArm)) ++
@@ -174,11 +175,17 @@ object CompileFixtures:
     )
   )
 
-  // A stop flag's poll for a C answer type no bundled poll returns.
+  // A stop flag's poll for a callback no bundled poll is.
   private def pollAnswerType = (
     "a stop flag's poll for a long-returning callback",
     "package rows\n\nimport scala.scalanative.unsafe.*\n\nimport boilerplate.StopFlag\n\nobject Poll:\n  val wrong: CFuncPtr1[CVoidPtr, CLong] = StopFlag.poll\n",
-    List((172, 8, List("A stop flag's poll answers only as C's bool (CBool) or int (CInt), the types its C polls return")))
+    List(
+      (
+        172,
+        8,
+        List("A stop flag's poll is bundled for bool (*)(void *), int (*)(void *) and the progress callback bool (*)(float, void *)")
+      )
+    )
   )
 
   // An arm no channel of the scrutinee can hold.
@@ -219,6 +226,19 @@ object CompileFixtures:
      "def f(b: NativeBuffer): Span[Float, Write] = b.span[Float, Span[Float, Write]](s => s)",
      "cannot flow into capture set"
     )
+  )
+
+  // A capture-checked consumer's reads, child and copies compile, and nothing the parse lends leaves it.
+  private def readerEscapes = List(
+    ("reader returned from its parse", "def f(s: Slice[Read]^) = Reader.parse(s)(r => r)", "outlives its scope"),
+    ("view returned from its parse", "def f(s: Slice[Read]^) = Reader.parse(s)(r => r.bytes(2))", "outlives its scope"),
+    ("child returned from its parse", "def f(s: Slice[Read]^) = Reader.parse(s)(r => r.child(2))", "outlives its scope"),
+    (
+      "POSITIVE: reads, a child and a copy inside the parse",
+      "def f(s: Slice[Read]^): Either[ReadError, (Int, Array[Byte])] = Reader.parse(s) { r => val kind = r.u8(); val body = r.child(r.readBE[Short]() & 0xffff); (kind, body.bytes(body.remaining).toArray) }",
+      ""
+    ),
+    ("POSITIVE: a build's bytes are the caller's", "def f: Either[Any, Int] = Writer.build(w => w.writeBE[Int](1)).map(_.length)", "")
   )
 
   private def effectEscapes = List(
@@ -275,6 +295,14 @@ object CompileFixtures:
        |import scala.language.experimental.captureChecking
        |import scala.scalanative.unsafe.*
        |object CaptureEscape:
+       |  $body
+       |""".stripMargin
+
+  private def readerEscapeSource(body: String) =
+    s"""package rows
+       |import scala.language.experimental.captureChecking
+       |import boilerplate.*
+       |object ReaderEscape:
        |  $body
        |""".stripMargin
 

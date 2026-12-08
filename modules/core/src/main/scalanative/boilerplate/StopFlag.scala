@@ -25,7 +25,9 @@ import scala.annotation.internal.sharable
 import scala.scalanative.libc.stdatomic.AtomicInt
 import scala.scalanative.libc.stdatomic.memory_order
 import scala.scalanative.unsafe.CBool
+import scala.scalanative.unsafe.CFloat
 import scala.scalanative.unsafe.CFuncPtr1
+import scala.scalanative.unsafe.CFuncPtr2
 import scala.scalanative.unsafe.CInt
 import scala.scalanative.unsafe.CVoidPtr
 import scala.scalanative.unsafe.Ptr
@@ -44,10 +46,14 @@ import scala.scalanative.unsafe.name
   * IO.blocking(llama_decode(ctx, batch)).cancelable(IO(flag.set())).guarantee(IO(flag.clear()))
   * }}}
   *
+  * A library that reports progress as it goes, as llama's model load does, takes the progress poll:
+  * it records the fraction reported, which [[StopFlag$.progress progress]] reads, and answers to go
+  * on while the flag is clear.
+  *
   * The flag is one `int` at the start of 128 bytes of its own, so no neighbour's writes turn the
   * poll's read into a cache miss. Its address is valid from creation until `free`: free it only
   * once the library can no longer poll, after `llama_free` or after the handler is removed. `set`,
-  * `clear` and `isSet` may run on any thread.
+  * `clear`, `isSet` and `progress` may run on any thread.
   */
 final class StopFlag private (private val backing: Array[Byte], private val offset: Int)
 
@@ -66,18 +72,30 @@ object StopFlag:
     val _ = live.add(backing)
     new StopFlag(backing, offset)
 
-  /** The poll to give a C library with the flag's `toPtr`: it answers `true`, or `1`, once the flag
-    * is set. Typed for the callback the library declares, `bool (*)(void *)` or `int (*)(void *)`.
+  /** The poll to give a C library with the flag's `toPtr`, typed for the callback the library
+    * declares: `bool (*)(void *)` or `int (*)(void *)`, which answer `true` or `1` once the flag is
+    * set; or the progress callback `bool (*)(float, void *)`, which records the fraction and
+    * answers `true`, to go on, while the flag is clear.
     */
-  def poll[R](using p: Poll[R]): CFuncPtr1[CVoidPtr, R] = p.function
+  def poll[F](using p: Poll[F]): F = p.function
 
-  /** The C answer types a poll is bundled for. */
-  @implicitNotFound("A stop flag's poll answers only as C's bool (CBool) or int (CInt), the types its C polls return")
-  final class Poll[R] private (private[StopFlag] val function: CFuncPtr1[CVoidPtr, R])
+  /** The callbacks a poll is bundled for. */
+  @implicitNotFound(
+    "A stop flag's poll is bundled for bool (*)(void *), int (*)(void *) and the progress callback bool (*)(float, void *)"
+  )
+  final class Poll[F] private (private[StopFlag] val function: F)
 
   object Poll:
-    given bool: Poll[CBool] = new Poll(Bundled.pollBoolAddress())
-    given int: Poll[CInt] = new Poll(Bundled.pollIntAddress())
+    /** Answers `true` once the flag is set: ggml's abort callback. */
+    given bool: Poll[CFuncPtr1[CVoidPtr, CBool]] = new Poll(Bundled.pollBoolAddress())
+
+    /** Answers `1` once the flag is set: SQLite's progress handler. */
+    given int: Poll[CFuncPtr1[CVoidPtr, CInt]] = new Poll(Bundled.pollIntAddress())
+
+    /** Records the fraction reported and answers `true`, to go on, while the flag is clear: llama's
+      * model-load progress callback, whose `false` stops the load.
+      */
+    given progress: Poll[CFuncPtr2[CFloat, CVoidPtr, CBool]] = new Poll(Bundled.progressAddress())
 
   extension (f: StopFlag)
     /** Asks the library to stop at its next poll. */
@@ -87,6 +105,10 @@ object StopFlag:
     def clear(): Unit = cell(f).store(0, memory_order.memory_order_relaxed)
 
     def isSet: Boolean = cell(f).load(memory_order.memory_order_relaxed) != 0
+
+    /** The fraction the progress poll last recorded, from 0 before any. */
+    def progress: Float =
+      java.lang.Float.intBitsToFloat(atomic(address(f) + 4).load(memory_order.memory_order_relaxed))
 
     /** The user data to give the library with [[StopFlag$.poll poll]]. */
     def toPtr: CVoidPtr = address(f)
@@ -116,4 +138,7 @@ object StopFlag:
 
     @name("scalanative_boilerplate_stop_poll_int_address")
     def pollIntAddress(): CFuncPtr1[CVoidPtr, CInt] = extern
+
+    @name("scalanative_boilerplate_stop_progress_address")
+    def progressAddress(): CFuncPtr2[CFloat, CVoidPtr, CBool] = extern
 end StopFlag

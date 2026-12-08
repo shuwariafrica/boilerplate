@@ -169,14 +169,73 @@ object UTF8:
           if i + 1 < text.length && Character.isLowSurrogate(text.charAt(i + 1)) then
             put(written, 4, Character.toCodePoint(c, text.charAt(i + 1)))
             go(i + 2, written + 4)
-          else Left(Malformed(s"unpaired surrogate at index $i"))
-        else if Character.isLowSurrogate(c) then Left(Malformed(s"unpaired surrogate at index $i"))
+          else Left(unpaired(i))
+        else if Character.isLowSurrogate(c) then Left(unpaired(i))
         else
           put(written, 3, c)
           go(i + 1, written + 3)
         end if
     go(0, 0L)
   end encode
+
+  /** `text` encoded into a fresh view of exactly its bytes. An unpaired surrogate is `Malformed`,
+    * and an encoding past `Int.MaxValue` bytes is `TooLong`.
+    */
+  def encode(text: String): Either[Malformed | SliceError.TooLong, Slice[Write]] =
+    val n = needed(text)
+    if n < 0 then Left(unpaired((-(n + 1)).toInt))
+    else if n > Int.MaxValue then Left(SliceError.TooLong(n))
+    else
+      val out = new Array[Byte](n.toInt)
+      fill(text, out, 0)
+      Right(Slice.of(out))
+
+  // Writes the bytes of `text`, which `needed` has measured and found no unpaired surrogate in, into `out` from
+  // `from`.
+  private[boilerplate] def fill(text: String, out: Array[Byte], from: Int): Unit =
+    @tailrec def go(i: Int, o: Int): Unit =
+      if i < text.length then
+        val c = text.charAt(i)
+        if c < 0x80 then
+          out(o) = c.toByte
+          go(i + 1, o + 1)
+        else if c < 0x800 then
+          out(o) = (0xc0 | (c >> 6)).toByte
+          out(o + 1) = (0x80 | (c & 0x3f)).toByte
+          go(i + 1, o + 2)
+        else if Character.isHighSurrogate(c) then
+          val cp = Character.toCodePoint(c, text.charAt(i + 1))
+          out(o) = (0xf0 | (cp >> 18)).toByte
+          out(o + 1) = (0x80 | ((cp >> 12) & 0x3f)).toByte
+          out(o + 2) = (0x80 | ((cp >> 6) & 0x3f)).toByte
+          out(o + 3) = (0x80 | (cp & 0x3f)).toByte
+          go(i + 2, o + 4)
+        else
+          out(o) = (0xe0 | (c >> 12)).toByte
+          out(o + 1) = (0x80 | ((c >> 6) & 0x3f)).toByte
+          out(o + 2) = (0x80 | (c & 0x3f)).toByte
+          go(i + 1, o + 3)
+        end if
+    go(0, from)
+  end fill
+
+  // The bytes `text` encodes to, or -(i + 1) for an unpaired surrogate at index i: the first one, so a caller that
+  // also refuses another character can name whichever comes first.
+  private[boilerplate] def needed(text: String): Long =
+    @tailrec def go(i: Int, n: Long): Long =
+      if i == text.length then n
+      else
+        val c = text.charAt(i)
+        if c < 0x80 then go(i + 1, n + 1)
+        else if c < 0x800 then go(i + 1, n + 2)
+        else if Character.isHighSurrogate(c) then
+          if i + 1 < text.length && Character.isLowSurrogate(text.charAt(i + 1)) then go(i + 2, n + 4) else -(i + 1L)
+        else if Character.isLowSurrogate(c) then -(i + 1L)
+        else go(i + 1, n + 3)
+    go(0, 0L)
+  end needed
+
+  private[boilerplate] def unpaired(index: Int): Malformed = Malformed(s"unpaired surrogate at index $index")
 
   private val Replacement = "\uFFFD"
 

@@ -31,6 +31,20 @@ object SliceError:
   /** The requested range `[from, until)` did not satisfy `0 <= from <= until <= length`. */
   final case class OutOfBounds(from: Int, until: Int, length: Int) extends SliceError(s"slice [$from, $until) is outside [0, $length]")
 
+  /** A size one view cannot span: a `size_t` C reported past `Int.MaxValue`, or text or bytes past
+    * what one array holds. `size` holds the size's 64 bits, read as unsigned.
+    */
+  final case class TooLong(size: Long) extends SliceError(s"size ${java.lang.Long.toUnsignedString(size)} does not fit one view")
+
+  /** `length` bytes viewed as elements of `size` bytes would end inside an element. */
+  final case class PartialElement(length: Int, size: Int) extends SliceError(s"$length bytes are not a whole number of $size-byte elements")
+
+  /** The bytes start at an address that is not a multiple of `alignment`, the element's alignment,
+    * where an element read would be undefined.
+    */
+  final case class Misaligned(alignment: Int) extends SliceError(s"bytes not aligned to $alignment for their elements")
+end SliceError
+
 extension [P <: Read](s: Slice[P]^)
   /** The untrusted-bounds reader for wire input: `Right(view)`, with the same permission, when
     * `0 <= from <= until <= length`, else `Left(SliceError.OutOfBounds)`. Trusted callers use
