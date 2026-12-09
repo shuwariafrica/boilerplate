@@ -369,6 +369,9 @@ jobs:
         run: |
           test -s "${SITE_DIR}/index.html" || { echo "::error::the site build produced no index.html"; exit 1; }
           test -s "${SITE_DIR}/docs/index.html" || { echo "::error::the site build produced no pages"; exit 1; }
+          for platform in jvm js native; do
+            test -s "${SITE_DIR}/api/${platform}/boilerplate/index.html" || { echo "::error::the site holds no ${platform} API"; exit 1; }
+          done
 
       - name: Upload Pages Artefact
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))

@@ -16,6 +16,8 @@ scmInfo := Some(
 
 Shuwari.organisationSettings
 
+siteUrl := Some(uri("https://dev.shuwari.africa/boilerplate/"))
+
 def scala3 = "3.9.0"
 val `cats-effect` = Def.setting("org.typelevel" %% "cats-effect" % "3.7.1")
 val `cats-effect-laws` = Def.setting("org.typelevel" %% "cats-effect-laws" % "3.7.1")
@@ -92,17 +94,31 @@ val `boilerplate-effect-testkit` =
     .snxPlatform(Seq(scala3))
 
 // Unpublished: a consumer outside `boilerplate`, built against its packaged jar, whose tests hold
-// the comparisons `TypedError` admits and the construction doors as consumers meet them.
+// the comparisons `TypedError` admits and the construction doors as consumers meet them, and every
+// page's examples, compiled on each platform the page is for.
 val `boilerplate-consumer` =
   projectMatrix
     .in(file("modules/consumer"))
-    .dependsOn(boilerplate, `boilerplate-testkit` % Test)
+    .dependsOn(boilerplate, `boilerplate-fs2` % Test, `boilerplate-testkit` % Test, `boilerplate-effect-testkit` % Test)
+    .enablePlugins(DocsExamples)
     .settings(boilerplateModule)
     .settings(libraryDependencies ++= testDependencies.value)
     .settings(publish / skip := true)
+    // A reader's program builds as a reader's build does: the compiler's reentrancy check, the library's discipline for
+    // its own global state, refuses an `IOApp` the pages show, and it reports with no source a filter could name.
+    .settings(Test / compile / scalacOptions -= "-Ycheck-reentrant")
+    .settings(docsPages := {
+      val docs = (LocalRootProject / baseDirectory).value / "docs"
+      (docs / "README.md") +: (docs / "_docs" * "*.md").get().filterNot(_.getName == "native-interop.md")
+    })
     .jvmPlatform(Seq(scala3))
     .jsPlatform(Seq(scala3))
-    .snxPlatform(Seq(scala3))
+    .snxPlatform(
+      Seq(scala3),
+      Seq.empty,
+      _.dependsOn(`boilerplate-native` % Test)
+        .settings(docsPages += (LocalRootProject / baseDirectory).value / "docs" / "_docs" / "native-interop.md")
+    )
 
 val `boilerplate-native` =
   project
@@ -179,22 +195,12 @@ val `boilerplate-formatter-free` =
     .settings(SNX.deliverable := Executable)
     .settings(FormatterFree.settings)
 
-// The documentation site. Unidoc reads the JVM modules: Scaladoc takes one platform's classpath, and the JVM's is the
-// shared API.
+// The documentation site: the pages, and beside them each published module's API on each platform.
 val docs =
   project
     .in(file("docs"))
-    .enablePlugins(DocsSite)
     .settings(publish / skip := true)
-    .settings(
-      ScalaUnidoc / unidoc / unidocProjectFilter := inProjects(
-        boilerplate.jvm(scala3),
-        `boilerplate-effect`.jvm(scala3),
-        `boilerplate-fs2`.jvm(scala3),
-        `boilerplate-testkit`.jvm(scala3),
-        `boilerplate-effect-testkit`.jvm(scala3)
-      )
-    )
+    .settings(DocsSite.site)
 
 val `boilerplate-aggregate` =
   projectMatrix

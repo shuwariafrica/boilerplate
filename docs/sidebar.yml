@@ -21,3 +21,5 @@ subsection:
     page: streams.md
   - title: Test kits
     page: testing.md
+  - title: API reference
+    page: api.md
