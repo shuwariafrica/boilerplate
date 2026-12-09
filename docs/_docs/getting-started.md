@@ -22,7 +22,7 @@ cats-effect `IO`.
 The modules are for Scala 3, Scala.js 1 and Scala Native 0.5. In sbt 2, `%%` resolves the JVM, Scala.js or Scala
 Native artefact for the project it is in; in sbt 1, use `%%%` for Scala.js and Scala Native projects.
 
-```scala
+```scala sbt
 libraryDependencies += "africa.shuwari" %% "boilerplate"                % "@VERSION@"
 libraryDependencies += "africa.shuwari" %% "boilerplate-effect"         % "@VERSION@"
 libraryDependencies += "africa.shuwari" %% "boilerplate-fs2"            % "@VERSION@"
@@ -34,7 +34,7 @@ libraryDependencies += "africa.shuwari" %% "boilerplate-effect-testkit" % "@VERS
 `linux-x86_64`. A project built with [sbt-snx](https://github.com/shuwariafrica/sbt-snx) automatically resolves the
 jar for the target it builds:
 
-```scala
+```scala sbt
 SNX.dependencies += "africa.shuwari" %% "boilerplate-native" % "@VERSION@" % NativeClassifier
 ```
 
@@ -42,7 +42,7 @@ A build without sbt-snx, such as one using the official sbt-scala-native plugin,
 `linux-x86_64`, `linux-aarch_64`, `osx-aarch_64`, `windows-x86_64` or `windows-aarch_64`, the names
 [os-maven-plugin](https://github.com/trustin/os-maven-plugin) gives as `os.detected.classifier`.
 
-```scala
+```scala sbt
 libraryDependencies += ("africa.shuwari" %% "boilerplate-native" % "@VERSION@").classifier("linux-x86_64")
 ```
 

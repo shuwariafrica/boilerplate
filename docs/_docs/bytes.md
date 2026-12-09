@@ -86,7 +86,7 @@ import boilerplate.*
 final case class Header(version: Int, flags: Long, name: String) derives CanEqual
 
 // A u16 version, u32 flags, then a block of a u16 length holding a u16-prefixed name, which must fill it.
-def header(bytes: Slice[Read]): Either[ReadError, Header] =
+def decode(bytes: Slice[Read]): Either[ReadError, Header] =
   Reader.parse(bytes) { r =>
     val version = r.readBE[Short]() & 0xffff
     if version != 1 then r.refuse(s"version $version unsupported")
@@ -230,7 +230,7 @@ object Event:
     case Prioritized => 8L
   }
 
-def received(events: Int): EnumSet[Event] = EnumSet[Event](events.toLong)
+def returned(events: Int): EnumSet[Event] = EnumSet[Event](events.toLong)
 def wanted(events: EnumSet[Event]): Int = events.mask.toInt
 ```
 
