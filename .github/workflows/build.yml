@@ -153,6 +153,8 @@ jobs:
           - target: windows-aarch_64
             runner: windows-11-vs2026-arm
             vsarch: arm64
+            # Temurin publishes no JDK 25 for Windows on Arm.
+            distribution: microsoft
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -165,7 +167,7 @@ jobs:
       - name: Setup Java ${{ env.JDK_RELEASE }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: ${{ matrix.distribution || 'temurin' }}
           java-version: ${{ env.JDK_RELEASE }}
           check-latest: true
 
