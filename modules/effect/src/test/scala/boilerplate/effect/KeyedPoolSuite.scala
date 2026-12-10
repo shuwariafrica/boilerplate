@@ -81,7 +81,7 @@ class KeyedPoolSuite extends CatsEffectSuite:
         n <- Net.make
         log <- IO.ref(List.empty[String])
         _ <- Pool
-               .keyed(n.connect, Config(2).withTotal(3).withExhaustion(Exhaustion.Wait(1.minute)))
+               .keyed(n.connect, Config(2).withTotal(3).withExhaustion(Exhaustion.Wait(1.minute, Int.MaxValue)))
                .use { p =>
                  val holdA = p.lease(a).use(_ => IO.sleep(5.seconds) *> log.update("a released" :: _)).absolve
                  val holdAB = (p.lease(a), p.lease(b)).tupled.use(_ => IO.sleep(10.seconds)).absolve
@@ -198,7 +198,7 @@ class KeyedPoolSuite extends CatsEffectSuite:
       for
         n <- Net.make
         r <- Pool
-               .keyed(n.connect, Config(1).withExhaustion(Exhaustion.Wait(1.minute)))
+               .keyed(n.connect, Config(1).withExhaustion(Exhaustion.Wait(1.minute, Int.MaxValue)))
                .use { p =>
                  val first = p.lease(a).use(l => IO.sleep(2.seconds) *> p.invalidate(l).absolve).absolve
                  val second = IO.sleep(1.second) *> p.lease(a).use(l => IO.monotonic.map(t => (l.id, t.toSeconds))).absolve
@@ -213,7 +213,7 @@ class KeyedPoolSuite extends CatsEffectSuite:
       for
         n <- Net.make
         r <- Pool
-               .keyed(n.connect, Config(1).withTotal(4).withExhaustion(Exhaustion.Wait(1.minute)))
+               .keyed(n.connect, Config(1).withTotal(4).withExhaustion(Exhaustion.Wait(1.minute, Int.MaxValue)))
                .use { p =>
                  p.lease(a)
                    .use { _ =>
@@ -344,7 +344,7 @@ class KeyedPoolSuite extends CatsEffectSuite:
                         if perKey && total && lent then IO.unit else broke.update(("seed " + seed.toString + ": " + s.toString) :: _)
                       }
                     })
-            cfg = Config(2).withTotal(4).withExhaustion(Exhaustion.Wait(3.seconds)).withObserver(_ => check)
+            cfg = Config(2).withTotal(4).withExhaustion(Exhaustion.Wait(3.seconds, Int.MaxValue)).withObserver(_ => check)
             _ <- Pool
                    .keyed(n.connect, cfg)
                    .use { p =>

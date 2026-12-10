@@ -4,10 +4,10 @@ import sbt.Keys.*
 import xsbti.FileConverter
 
 /** Compile facts no suite row can hold, each row compiled alone through the compiler's own reporter
-  * and its diagnostics asserted: the capture-checking escapes, the comparisons `TypedError.related`
-  * refuses, compiled in a package outside `boilerplate` against its jar with and without
-  * `strictEquality`, the warning that refuses a type test for write permission, and a stop flag's
-  * poll for an answer type it has no C poll for.
+  * and its diagnostics asserted: the capture-checking escapes and what capture checking does not
+  * refuse, the comparisons `TypedError.related` refuses, compiled in a package outside
+  * `boilerplate` against its jar with and without `strictEquality`, the warning that refuses a type
+  * test for write permission, and a stop flag's poll for an answer type it has no C poll for.
   */
 object CompileFixtures:
 
@@ -29,6 +29,7 @@ object CompileFixtures:
         cp.map(_.toAbsolutePath.toString).mkString(java.io.File.pathSeparator)
 
       val nativeCp = classpathOf((LocalProject("boilerplateNative") / Test / fullClasspath).value.files)
+      val effectNativeCp = classpathOf((LocalProject("boilerplate-effectNative") / Test / fullClasspath).value.files)
       val effectCp = classpathOf((LocalProject("boilerplate-effect") / Test / fullClasspath).value.files)
       val coreTestCp = classpathOf((LocalProject("boilerplate") / Test / fullClasspath).value.files)
       val consumerFiles = (LocalProject("boilerplate-consumer") / Compile / fullClasspath).value.files
@@ -69,6 +70,11 @@ object CompileFixtures:
         escapes("native", nativeCp, nativeEscapeSource, nativeEscapes) ++
         escapes("effect", effectCp, effectEscapeSource, effectEscapes) ++
         escapes("reader", coreTestCp, readerEscapeSource, readerEscapes) ++
+        escapes("limit", coreTestCp, readerEscapeSource, coreLimits) ++
+        escapes("topLimit", coreTestCp, topLevelSource, topLevelLimits) ++
+        escapes("effectLimit", effectCp, effectEscapeSource, effectLimits) ++
+        escapes("nativeLimit", nativeCp, nativeEscapeSource, nativeLimits) ++
+        escapes("nativeEffectLimit", effectNativeCp, nativeEscapeSource, nativeEffectLimits) ++
         exact("related", consumerCp, relatedRows) ++
         exact("lax", consumerCp, laxRows, gateOptions.filterNot(_ == strictEquality)) ++
         exact("opaque", consumerCp, List(deadArm)) ++
@@ -238,7 +244,108 @@ object CompileFixtures:
       "def f(s: Slice[Read]^): Either[ReadError, (Int, Array[Byte])] = Reader.parse(s) { r => val kind = r.u8(); val body = r.child(r.readBE[Short]() & 0xffff); (kind, body.bytes(body.remaining).toArray) }",
       ""
     ),
-    ("POSITIVE: a build's bytes are the caller's", "def f: Either[Any, Int] = Writer.build(w => w.writeBE[Int](1)).map(_.length)", "")
+    ("POSITIVE: a build's bytes are the caller's", "def f: Either[Any, Int] = Writer.build(w => w.writeBE[Int](1)).map(_.length)", ""),
+    (
+      "view from a parse stored in a field typed for a view",
+      "final class Holder { var kept: Option[Slice[Read]] = None }; def f(s: Slice[Read]^, h: Holder) = Reader.parse(s)(r => { h.kept = Some(r.bytes(2)) })",
+      "cannot flow into capture set"
+    ),
+    (
+      "Bytes.fill's view stashed by its init",
+      "def f(): Option[Slice[Write]] = { var stash: Option[Slice[Write]] = None; val _ = Bytes.fill(4)(v => stash = Some(v)); stash }",
+      "cannot flow into capture set"
+    ),
+    ("POSITIVE: a value written in place by fill, read through its view", "def f: Byte = Bytes.fill(4)(v => v(0) = 1).toSlice(0)", "")
+  )
+
+  // What capture checking does not refuse for the forms that lend a view to a function, as the Scaladocs of
+  // `Reader.parse`, `Slice.borrowing` and `Bytes.fill` state it: a view kept in a closure or an effect value the
+  // function returns (the result's capture widens to the root capability), added to a Java container (whose element
+  // type carries no capture), or widened to `Any`. A row that expects such a form to compile fails the day a compiler
+  // refuses it, when those Scaladocs can promise more. Beside them, the stores it does refuse.
+  private def coreLimits = List(
+    ("LIMIT: a parse's view kept in a closure returned from the parse",
+     "def f(s: Slice[Read]^) = Reader.parse(s)(r => { val v = r.bytes(2); () => v.length })",
+     ""
+    ),
+    ("LIMIT: a parse's view added to a Java container",
+     "def f(s: Slice[Read]^, l: java.util.ArrayList[Slice[Read]]) = Reader.parse(s)(r => { val _ = l.add(r.bytes(2)) })",
+     ""
+    ),
+    ("LIMIT: a parse's view returned as Any", "def f(s: Slice[Read]^) = Reader.parse(s)(r => (r.bytes(2): Any))", ""),
+    (
+      "LIMIT: a parse's view stored in a field typed Any",
+      "final class Kept { var kept: Any = () }; def f(s: Slice[Read]^, h: Kept) = Reader.parse(s)(r => { h.kept = r.bytes(2) })",
+      ""
+    ),
+    ("LIMIT: fill's view added to a Java container",
+     "def f(l: java.util.ArrayList[Slice[Write]]) = Bytes.fill(4)(v => { val _ = l.add(v) })",
+     ""
+    ),
+    ("LIMIT: fill's view stored in a field typed Any",
+     "final class Kept { var kept: Any = () }; def f(h: Kept) = Bytes.fill(4)(v => { h.kept = v })",
+     ""
+    ),
+    (
+      "fill's view stored in a field typed for a view",
+      "final class Kept { var kept: Option[Slice[Write]] = None }; def f(h: Kept) = Bytes.fill(4)(v => { h.kept = Some(v) })",
+      "cannot flow into capture set"
+    ),
+    ("a closure over the reader itself, returned from the parse",
+     "def f(s: Slice[Read]^) = Reader.parse(s)(r => () => r.u8())",
+     "outlives its scope"
+    )
+  )
+
+  // On 3.9.0 a class in a named package whose field holds a closure must extend `Capability`, and one in the empty
+  // package need not: this row's holder stands in the empty package, so the row compiles only the store it is about.
+  private def topLevelLimits = List(
+    (
+      "LIMIT: fill's view held by a closure stored in a field",
+      "final class Kept:\n  var kept: () => Int = () => 0\nobject Row:\n  def f(h: Kept) = Bytes.fill(4)(v => { h.kept = () => v.length })",
+      ""
+    )
+  )
+
+  private def effectLimits = List(
+    (
+      "LIMIT: a parse's view kept in an IO returned from the parse",
+      "def f(s: Slice[Read]^) = boilerplate.Reader.parse(s)(r => { val v = r.bytes(2); IO(v.length) })",
+      ""
+    ),
+    (
+      "LIMIT: fill's view kept in an IO stored in a field",
+      "final class Kept { var kept: IO[Int] = IO.pure(0) }; def f(h: Kept) = boilerplate.Bytes.fill(4)(v => { h.kept = IO(v.length) })",
+      ""
+    )
+  )
+
+  private def nativeLimits = List(
+    ("LIMIT: a borrowed view kept in a closure returned from the function",
+     "def f(p: Ptr[Byte]) = Slice.borrowing(p, 4)(v => () => v.length)",
+     ""
+    ),
+    ("LIMIT: a borrowed view added to a Java container",
+     "def f(p: Ptr[Byte], l: java.util.ArrayList[Slice[Read]]) = Slice.borrowing(p, 4)(v => { val _ = l.add(v) })",
+     ""
+    ),
+    ("LIMIT: a borrowed view stored in a field typed Any",
+     "final class Kept { var kept: Any = () }; def f(p: Ptr[Byte], h: Kept) = Slice.borrowing(p, 4)(v => { h.kept = v })",
+     ""
+    ),
+    ("LIMIT: a borrowed view returned as Any", "def f(p: Ptr[Byte]) = Slice.borrowing(p, 4)(v => (v: Any))", ""),
+    (
+      "a borrowed view stored in a field typed for a view",
+      "final class Kept { var kept: Option[Slice[Read]] = None }; def f(p: Ptr[Byte], h: Kept) = Slice.borrowing(p, 4)(v => { h.kept = Some(v) })",
+      "cannot flow into capture set"
+    )
+  )
+
+  private def nativeEffectLimits = List(
+    ("LIMIT: a borrowed view kept in an IO returned from the function",
+     "def f(p: Ptr[Byte]) = Slice.borrowing(p, 4)(v => cats.effect.IO(v.length))",
+     ""
+    )
   )
 
   private def effectEscapes = List(
@@ -304,6 +411,12 @@ object CompileFixtures:
        |import boilerplate.*
        |object ReaderEscape:
        |  $body
+       |""".stripMargin
+
+  private def topLevelSource(body: String) =
+    s"""import scala.language.experimental.captureChecking
+       |import boilerplate.*
+       |$body
        |""".stripMargin
 
   private def effectEscapeSource(body: String) =

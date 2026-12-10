@@ -14,15 +14,17 @@ import boilerplate.codec.*
 
 val credentials: String = Base64.encode("user:pass".getBytes("UTF-8"))
 val token: Either[Malformed, Array[Byte]] = Base64Url.decode("q83vEjRWeJA")
+val salt: Either[Malformed, Array[Byte]] = Base64Unpadded.decode("c29tZXNhbHQ")  // a PHC string's salt
 val fingerprint: String = Hex.encode(Array[Byte](0x0f, 0x1e))  // "0f1e"
 ```
 
-| Codec       | Form                        | Encodes to               | Decode accepts                                   |
-|-------------|-----------------------------|--------------------------|--------------------------------------------------|
-| `Base64`    | RFC 4648 section 4          | Padded                   | The one canonical encoding                       |
-| `Base64Url` | RFC 4648 section 5          | Unpadded                 | The one canonical encoding; no padding, `+` or `/` |
-| `Base32`    | RFC 4648 section 6          | Unpadded upper case      | The one canonical encoding; no lower case, no `=` |
-| `Hex`       | RFC 4648 section 8          | Lower case               | Either case                                      |
+| Codec            | Form                                        | Encodes to          | Decode accepts                                     |
+|------------------|---------------------------------------------|---------------------|----------------------------------------------------|
+| `Base64`         | RFC 4648 section 4                          | Padded              | The one canonical encoding                         |
+| `Base64Url`      | RFC 4648 section 5                          | Unpadded            | The one canonical encoding; no padding, `+` or `/` |
+| `Base64Unpadded` | RFC 4648 section 4, as PHC strings carry it | Unpadded            | The one canonical encoding; no padding, `-` or `_` |
+| `Base32`         | RFC 4648 section 6                          | Unpadded upper case | The one canonical encoding; no lower case, no `=`  |
+| `Hex`            | RFC 4648 section 8                          | Lower case          | Either case                                        |
 
 The base-N decoders admit exactly one text per octet string: wrong padding, a character outside the alphabet, an
 impossible length and set trailing bits are each `Malformed`. A replay cache, a denylist or a unique column keyed on
@@ -30,6 +32,7 @@ the text therefore cannot be bypassed by spelling the same bytes another way. `H
 anything on the decoded bytes, not on hex text.
 
 `encode` takes a `Slice[Read]` or an `Array[Byte]`. `decode` returns a fresh array the caller owns and may wipe.
+`Base64`, `Base64Url` and `Base64Unpadded` convert each character without a table look-up or a branch on its value.
 `Base32` decodes with table look-ups, so its time depends on the input; it is meant for values a person transcribes.
 
 ## UTF-8

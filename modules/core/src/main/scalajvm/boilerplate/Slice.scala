@@ -197,6 +197,10 @@ object Slice:
         case _ => error("Slice.writeLE writes a Short, Int, Long, Float or Double")
   end extension
 
+  // Whether `s` views any of `array`'s first `until` bytes: a writer refuses to copy a view of the bytes it has written over.
+  private[boilerplate] def overlaps(s: Slice[?]^, array: Array[Byte], until: Int): Boolean =
+    until > 0 && s.length > 0 && (s.unsafeArray eq array) && s.unsafeOffset < until
+
   // No early exit: OR-accumulating every byte keeps the time independent of where the bytes differ.
   private def ctEquals(a: Array[Byte], ao: Int, b: Array[Byte], bo: Int, n: Int): Boolean =
     @tailrec def go(i: Int, acc: Int): Int =

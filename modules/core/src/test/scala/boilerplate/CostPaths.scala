@@ -23,7 +23,8 @@ package boilerplate
 import scala.annotation.tailrec
 
 // The per-record and per-event paths whose allocation the platforms' cost suites count: a frame of 1,000 records of
-// a byte and big-endian Short, Int and Long, read and built; and a poll's readiness mask turned into a set and back.
+// a byte and big-endian Short, Int and Long, read and built; a poll's readiness mask turned into a set and back; and a
+// 4 KiB frame built into an array the caller holds, beside a presized build of it.
 object CostPaths:
   val Records = 1000
 
@@ -47,4 +48,12 @@ object CostPaths:
   def readiness(i: Int): Long =
     val s = EnumSet[EnumSetSuite.Readiness]((i & 15).toLong)
     if s.contains(EnumSetSuite.Readiness.Readable) then (s + EnumSetSuite.Readiness.Writable).mask else s.mask
+
+  private val payload: Slice[Read] = Slice.of(Array.tabulate[Byte](4096)(i => (i * 31).toByte))
+  private val held = new Array[Byte](8192)
+  private val framing: Writer => Unit = w => w.bytes(payload)
+
+  def frameInto(i: Int): Long = Writer.into(held)(framing).fold(_ => -1L, _.length.toLong + (i & 0))
+
+  def framePresized(i: Int): Long = Writer.build(4096)(framing).fold(_ => -1L, _.length.toLong + (i & 0))
 end CostPaths

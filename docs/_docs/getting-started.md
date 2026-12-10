@@ -10,8 +10,8 @@ cats-effect `IO`.
 
 | Module                       | Platforms        | What it gives you                                                                 |
 |------------------------------|------------------|-----------------------------------------------------------------------------------|
-| `boilerplate`                | JVM, JS, Native  | `OpaqueType`, `TypedError`, `nullable`, `Slice`, `Reader`, `Writer`, `EnumSet`, `Secret`, `UUID`, `ValueCodec`, `codec`; on Native, `CText`, `Span`, `NativeBuffer`, `Callbacks`, `StopFlag` |
-| `boilerplate-effect`         | JVM, JS, Native  | `Eff` and `EffResource` over cats-effect 3, `Provider`, `Pool`, `RetryPolicy`   |
+| `boilerplate`                | JVM, JS, Native  | `OpaqueType`, `TypedError`, `nullable`, `Slice`, `Bytes`, `Reader`, `Writer`, `EnumSet`, `Secret`, `Float16`, `BFloat16`, `UUID`, `ValueCodec`, `codec`; on Native, `CText`, `Span`, `NativeBuffer`, `Callbacks`, `StopFlag` |
+| `boilerplate-effect`         | JVM, JS, Native  | `Eff` and `EffResource` over cats-effect 3, `Provider`, `Pool`, `RetryPolicy`, `Inbox` |
 | `boilerplate-fs2`            | JVM, JS, Native  | `EffStream` and `EffPipe` over fs2 3                                              |
 | `boilerplate-native`         | Native           | The build target's OS and architecture as compile-time constants                 |
 | `boilerplate-testkit`        | JVM, JS, Native  | `ValueCodec` law suites for munit-scalacheck, throwing constructors for test sources |
@@ -19,8 +19,9 @@ cats-effect `IO`.
 
 ## Adding it to a build
 
-The modules are for Scala 3, Scala.js 1 and Scala Native 0.5. In sbt 2, `%%` resolves the JVM, Scala.js or Scala
-Native artefact for the project it is in; in sbt 1, use `%%%` for Scala.js and Scala Native projects.
+The modules are for Scala 3, Scala.js 1 and Scala Native 0.5; on the JVM they need Java 25 or later. In sbt 2, `%%`
+resolves the JVM, Scala.js or Scala Native artefact for the project it is in; in sbt 1, use `%%%` for Scala.js and Scala
+Native projects.
 
 ```scala sbt
 libraryDependencies += "africa.shuwari" %% "boilerplate"                % "@VERSION@"

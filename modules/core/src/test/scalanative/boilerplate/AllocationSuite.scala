@@ -74,4 +74,21 @@ class AllocationSuite extends munit.FunSuite:
       val perCall = perRun(100000)(_ => b.fit(attempt).toLong)
       assert(perCall < 1.0, f"$perCall%.2f bytes a call")
     finally b.free()
+
+  test("a 4 KiB frame built into the caller's array allocates under 1 KiB, where a presized build allocates its 4,096 bytes"):
+    val into = perRun(10000)(CostPaths.frameInto)
+    val presized = perRun(10000)(CostPaths.framePresized)
+    assert(into < 1024 && presized >= 4096, f"into $into%.1f bytes a frame; presized $presized%.1f")
+
+  test("a 64 KiB Bytes' view allocates no copy of it, where toArray copies it"):
+    val big = Bytes.fill(65536)(v => v(0) = 1)
+    val view = perRun(1000)(_ => big.toSlice.length.toLong)
+    val copy = perRun(1000)(_ => big.toArray.length.toLong)
+    assert(view < 1024 && copy >= 65536, f"toSlice $view%.1f bytes a call; toArray $copy%.1f")
+
+  test("comparing two equal 32-byte values allocates nothing"):
+    val x = Bytes(Array.tabulate[Byte](32)(_.toByte))
+    val y = Bytes(Array.tabulate[Byte](32)(_.toByte))
+    val compare = perRun(100000)(_ => if x == y then 1L else 0L)
+    assert(compare < 1.0, f"$compare%.2f bytes a comparison")
 end AllocationSuite

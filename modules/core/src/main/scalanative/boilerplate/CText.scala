@@ -69,6 +69,15 @@ object CText:
       p => Slice.length(string.strlen(p)).flatMap[Malformed | SliceError.TooLong, String](n => UTF8.decode(Slice.of(p, n)))
     )
 
+  /** The text of the NUL-terminated string C hands over at `ptr`, each maximal ill-formed subpart
+    * replaced by U+FFFD as [[codec.UTF8.decodeLenient UTF8.decodeLenient]] replaces it: for text a
+    * C library does not promise is UTF-8, on the path that reports an error. A NULL gives empty
+    * text, as C's "no message" does; test for it first where the two differ.
+    */
+  def decodeLenient(ptr: Ptr[CChar] | Null): String =
+    // A length past a view's limit decodes up to it: no message reaches 2 GiB, and no string that long could be held.
+    ptr.fold("")(p => UTF8.decodeLenient(Slice.of(p, math.min(string.strlen(p).toLong, Int.MaxValue.toLong).toInt)))
+
   extension (t: CText)
     /** The address of the NUL-terminated bytes, valid while `t` is reachable. */
     def unsafePtr: Ptr[CChar] = t.atUnsafe(0)

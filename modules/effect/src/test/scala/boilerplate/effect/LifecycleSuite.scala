@@ -77,7 +77,7 @@ class LifecycleSuite extends CatsEffectSuite:
     TestControl.executeEmbed {
       for
         c <- counts
-        r <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(1.minute))).use { p =>
+        r <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(1.minute, Int.MaxValue))).use { p =>
                p.lease.use { _ =>
                  for
                    f <- p.lease.use(_ => IO.unit).absolve.start
@@ -132,7 +132,7 @@ class LifecycleSuite extends CatsEffectSuite:
     TestControl.executeEmbed {
       for
         c <- counts
-        r <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(1.minute))).use { p =>
+        r <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(1.minute, Int.MaxValue))).use { p =>
                // The holder's release grants the waiter the entry, and the cancel follows in the same fibre, before the
                // waiter runs: the waiter leaves with its grant landed and unread.
                p.lease
@@ -177,7 +177,7 @@ class LifecycleSuite extends CatsEffectSuite:
         c <- counts
         // The holder's release grants the waiter the entry; the pool's scope then ends and the waiter is cancelled, all
         // in this fibre before the waiter runs.
-        f <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(1.minute))).use { p =>
+        f <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(1.minute, Int.MaxValue))).use { p =>
                p.lease.use(_ => p.lease.use(_ => IO.unit).absolve.start <* IO.sleep(1.second)).absolve
              }.absolve
         _ <- f.cancel *> f.join
@@ -275,7 +275,7 @@ class LifecycleSuite extends CatsEffectSuite:
     assume(System.getProperty("java.vm.name") != "Scala.js", "Scala.js runs one thread")
     for
       c <- counts
-      s <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(200.micros))).use { p =>
+      s <- Pool(c.make(_ => IO.unit), Config(1).withExhaustion(Exhaustion.Wait(200.micros, Int.MaxValue))).use { p =>
              (1 to 16).toList.parTraverse_ { _ =>
                (1 to 4000).toList.traverse_(_ => p.lease.use(_ => IO.cede).absolve.attempt.void)
              } *> Pool.stats(p).absolve

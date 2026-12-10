@@ -22,6 +22,8 @@ def rename(from: String, to: String): Either[Malformed | CText.EmbeddedNul | Sli
   for f <- CText.of(from); t <- CText.of(to) yield uv_fs_rename(f.unsafePtr, t.unsafePtr)
 
 def version(): Either[Malformed | SliceError.TooLong, String] = CText.decode(sqlite3_libversion())
+
+def failure(db: Ptr[Byte]): String = CText.decodeLenient(sqlite3_errmsg(db))
 ```
 
 - The bytes live in a collector array the `CText` keeps reachable, with no `Zone` to close: pass `unsafePtr` as an
@@ -31,6 +33,9 @@ def version(): Either[Malformed | SliceError.TooLong, String] = CText.decode(sql
 - `CText.decode(ptr)` reads a NUL-terminated string C hands over, refusing bytes that are not well-formed UTF-8 as
   `Malformed`, where `fromCString` replaces them. A `NULL` raises `IllegalArgumentException`: test for it first where C
   returns one for absent text.
+- `CText.decodeLenient(ptr)` reads text a C library does not promise is UTF-8, such as an error message, replacing
+  each ill-formed sequence with U+FFFD as `UTF8.decodeLenient` does. A `NULL` gives empty text, as C's "no message"
+  does; test for it first where the two differ.
 
 `Slice.length(size)` checks a `size_t` C reports before a view or a buffer is made from it, refusing one past
 `Int.MaxValue`, the most one view spans, as `SliceError.TooLong`, where `toInt` would wrap it:
@@ -217,6 +222,45 @@ def register(db: Ptr[Byte], name: CString, collation: Collation): CInt =
 - `Callbacks.Confined` serves one thread, an event loop's, with no synchronisation and no allocation once grown.
   Under `-Ycheck-reentrant`, a `val` holding one in an object takes `@scala.annotation.internal.unshared`.
 - A registry holds at most `Callbacks.Capacity` (16,760,836) objects at once. It grows and never shrinks.
+
+### Values from C's own threads: `Inbox`
+
+`Inbox[A]`, in `boilerplate-effect`, takes values from threads the effect does not own - a C library's worker threads
+here, a Java library's callback threads or a JavaScript callback elsewhere - for fibres to take. A binding stores the
+inbox in a registry, and the callback offers into it:
+
+```scala
+import scala.scalanative.unsafe.*
+import cats.effect.IO
+import boilerplate.*
+import boilerplate.effect.*
+
+object Completions:
+  val registry: Callbacks.Shared[Inbox[Completion]] = Callbacks.Shared[Inbox[Completion]]()
+
+  val completed: CFuncPtr2[CVoidPtr, CLongLong, Unit] =
+    CFuncPtr2.fromScalaFunction { (data, request) =>
+      if !registry.fold(Callbacks.Token.of(data))(false)(_.offer(Completion(request))) then freeNow(request)
+    }
+
+def receive(handle: Completion => IO[Unit]) =
+  Inbox.bounded[Completion](4096, free).use { inbox =>
+    val token = Completions.registry.store(inbox)
+    IO.uncancelable(poll => poll(inbox.take.absolve).flatMap(c => poll(handle(c)).guarantee(free(c)))).foreverM
+      .guarantee(IO(Completions.registry.release(token)).void)
+  }
+```
+
+- `offer(a)` never blocks and never raises, on any thread: it answers `true` where the value went in, and `false`
+  while the inbox is full or once it is released, so the callback decides what a refusal means - free the value, drop
+  it, count it, or try again. A C thread must neither wait on Scala nor see an exception.
+- `take` waits for the next value; each thread's values arrive in the order it offered them.
+- `Inbox.bounded(capacity, leftover)` holds 2 to 65,533 values. Its release refuses every later offer, waits for the
+  offers under way, and hands each value still in it to `leftover`, so a completion that owns memory is freed, not
+  lost; anything `leftover` raises goes to the execution context's failure reporter and the drain goes on.
+  `Inbox.bounded(capacity)` drops what is left, for values that own nothing, such as log lines.
+- Taking each value inside `uncancelable`, its wait and its handling cancelable, frees a value taken as the fibre is
+  cancelled.
 
 ### What a callback costs
 

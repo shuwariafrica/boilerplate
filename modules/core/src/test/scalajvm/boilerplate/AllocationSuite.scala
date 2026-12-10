@@ -41,4 +41,9 @@ class AllocationSuite extends munit.FunSuite:
   test("a readiness mask to a set, tested, added to and back to a mask allocates nothing"):
     val perEvent = perRun(1000000)(CostPaths.readiness)
     assert(perEvent < 0.01, f"$perEvent%.4f bytes an event")
+
+  test("a 4 KiB frame built into the caller's array allocates under 1 KiB, where a presized build allocates its 4,096 bytes"):
+    val into = perRun(20000)(CostPaths.frameInto)
+    val presized = perRun(20000)(CostPaths.framePresized)
+    assert(into < 1024 && presized >= 4096, f"into $into%.1f bytes a frame; presized $presized%.1f")
 end AllocationSuite

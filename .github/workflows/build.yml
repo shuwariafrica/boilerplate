@@ -21,7 +21,7 @@ permissions:
 
 env:
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  JDK_RELEASE: 21
+  JDK_RELEASE: 25
   JDK_CURRENT: 25
   NODE_LTS: 26
   SBT_OPTS: -XX:ReservedCodeCacheSize=512M
@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        java: [21, 25]
+        java: [25]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -217,6 +217,16 @@ jobs:
           sbt --server
           "set LocalProject(\"boilerplate-effectNative\") / SNX.gc := scala.scalanative.build.GC.boehm"
           "boilerplate-effectNative/Test/testOnly boilerplate.effect.DelayCostSuite"
+
+      - name: Test the bytes the byte paths allocate
+        if: matrix.gc == 'boehm'
+        shell: bash
+        run: >-
+          sbt --server
+          "set LocalProject(\"boilerplateNative\") / SNX.gc := scala.scalanative.build.GC.boehm"
+          "set LocalProject(\"boilerplate-fs2Native\") / SNX.gc := scala.scalanative.build.GC.boehm"
+          "boilerplateNative/Test/testOnly boilerplate.AllocationSuite"
+          "boilerplate-fs2Native/Test/testOnly boilerplate.stream.CMemoryChunksSuite"
 
       # EnumSet has no code of its own per target, so one target's link shows what it links.
       - name: Check that a program using EnumSet links no Formatter
