@@ -22,6 +22,7 @@ package boilerplate.effect
 
 import scala.collection.immutable.Queue
 import scala.concurrent.duration.FiniteDuration
+import scala.concurrent.duration.NANOSECONDS
 
 import cats.effect.IO
 import cats.effect.kernel.Deferred
@@ -41,7 +42,7 @@ import boilerplate.TypedError
 // Its parameters pass straight to the engine's fields, so they take names of their own: under the fields' names they
 // would shadow them.
 final class Pool[E <: Throwable, A <: AnyRef] private[effect] (
-  c: Pool.Config,
+  c: Pool.Config[Unit],
   s: Ref[IO, Pool.State[Unit, A]],
   f: Unit => EffResource[E, A],
   h: Pool.Hooks[A]
@@ -51,16 +52,18 @@ object Pool:
   /** A bounded pool of `A`s, kept apart by a key `K`: connections by the target they reach;
     * [[Pool]] is the one with no key. A lease hands out an idle entry of its key or builds one
     * within the bounds, and returns it on release; entries are destroyed when unhealthy, expired,
-    * invalidated, displaced, or when the pool's own scope ends.
+    * retired at the end of their lifetime, invalidated, displaced, or when the pool's own scope
+    * ends.
     *
     * Two bounds hold: at most `capacity` entries of one key, and, where `withTotal` sets one, at
     * most `total` across keys, idle entries counted. A lease whose key is under its bound, at the
     * total bound, displaces the longest-idle entry of another key. Leases that wait are served in
     * the order they arrived.
     *
-    * A pool holds no background fibre and no timer: an idle entry that has expired or gone
-    * unhealthy is destroyed when it is next reached for, or by [[Pool$.sweep sweep]], which a
-    * program runs on its own schedule. No stale entry is ever lent.
+    * A pool holds no background fibre and no timer: an idle entry that has expired, outlived its
+    * lifetime or gone unhealthy is destroyed when it is next reached for, or by
+    * [[Pool$.sweep sweep]], which a program runs on its own schedule, and an entry past its
+    * lifetime is destroyed when it comes back. No stale entry is ever lent.
     *
     * A finaliser that raises does so to whoever ended its entry: the releasing lease,
     * [[Pool$.sweep sweep]], or the pool's close. An entry a lease discards on its way to another -
@@ -74,14 +77,15 @@ object Pool:
     * and `hashCode`.
     */
   sealed class Keyed[K, E <: Throwable, A <: AnyRef] private[effect] (
-    private[effect] val config: Pool.Config,
+    private[effect] val config: Pool.Config[K],
     private[effect] val state: Ref[IO, Pool.State[K, A]],
     private[effect] val create: K => EffResource[E, A],
     private[effect] val hooks: Pool.Hooks[A]
   )
 
-  /** A lease found no entry free: raised at once under [[Exhaustion.Fail Fail]], at the deadline
-    * under [[Exhaustion.Wait Wait]].
+  /** A lease found no entry free: raised at once under [[Exhaustion.Fail Fail]], and under
+    * [[Exhaustion.Wait Wait]] at its deadline, or at once where as many leases as it allows already
+    * wait for the same key.
     */
   final case class Exhausted(capacity: Int) extends TypedError(s"pool of $capacity exhausted", None)
 
@@ -90,10 +94,15 @@ object Pool:
     /** Raise [[Exhausted]] immediately. */
     case Fail
 
-    /** Wait for an entry, raising [[Exhausted]] once `deadline` passes. */
-    case Wait(deadline: FiniteDuration)
+    /** Wait for an entry, raising [[Exhausted]] once `deadline` passes, or at once where `most`
+      * leases already wait for the same key: what a program overloaded sheds, rather than every
+      * lease past the bounds waiting out the deadline. A `most` of 0 waits for none.
+      */
+    case Wait(deadline: FiniteDuration, most: Int)
 
-  /** What a pool did, as reported to [[Config.withObserver withObserver]]. */
+  /** What a pool did, as reported, with the key it was done for, to
+    * [[Config.withObserver withObserver]].
+    */
   enum Event derives CanEqual:
     /** An entry was built by `create`. */
     case Created
@@ -107,8 +116,15 @@ object Pool:
     /** An entry's finaliser ran. */
     case Destroyed(reason: Reason)
 
-    /** A lease found no entry free. */
+    /** A lease found no entry free: at once under [[Exhaustion.Fail Fail]], at its deadline under
+      * [[Exhaustion.Wait Wait]].
+      */
     case Exhausted
+
+    /** A lease was refused at once because `Wait`'s bound of leases already waiting for its key was
+      * reached: the bound shed it, where `Exhausted` reports a lease that found no entry in time.
+      */
+    case Shed
   end Event
 
   /** Why an entry was destroyed. */
@@ -130,11 +146,13 @@ object Pool:
 
     /** The entry was idle when a lease of another key needed its place under the total bound. */
     case Displaced
+
+    /** The entry had lived out the lifetime [[Config.withLifetime withLifetime]] drew for it. */
+    case Retired
   end Reason
 
   /** How long an idle entry has been idle, and how long it has lived since it was built: what a
-    * health check weighs, such as probing a connection only once it has sat idle long enough, or
-    * retiring one past an age.
+    * health check weighs, such as probing a connection only once it has sat idle long enough.
     */
   final case class Age(idle: FiniteDuration, lived: FiniteDuration) derives CanEqual
 
@@ -172,13 +190,16 @@ object Pool:
       def withReset(f: A => UEff[Boolean]): Hooks[A] = h.copy(reset = f)
   end Hooks
 
-  /** A pool's settings; build with `Config(capacity)` and refine through the `with` methods. */
-  final case class Config private (
+  /** A pool's settings, for a pool whose keys are `K`s (or any, as `Config(capacity)` is); build
+    * with `Config(capacity)` and refine through the `with` methods.
+    */
+  final case class Config[-K] private (
     capacity: Int,
     total: Option[Int],
     exhaustion: Exhaustion,
     idleTimeout: Option[FiniteDuration],
-    observer: Event => IO[Unit]
+    lifetime: Option[(FiniteDuration, FiniteDuration)],
+    observer: (K, Event) => IO[Unit]
   )
 
   object Config:
@@ -186,28 +207,53 @@ object Pool:
       * keeps idle entries indefinitely, and observes nothing. A non-positive `capacity` is a
       * programmer error and raises.
       */
-    def apply(capacity: Int): Config =
+    def apply(capacity: Int): Config[Any] =
       Check(capacity > 0, "capacity must be positive")
-      Config(capacity, None, Exhaustion.Fail, None, _ => IO.unit)
+      Config(capacity, None, Exhaustion.Fail, None, None, (_, _) => IO.unit)
 
-    extension (c: Config)
+    extension [K](c: Config[K])
       /** The same settings, holding at most `total` entries across every key. A non-positive
         * `total` raises.
         */
-      def withTotal(total: Int): Config =
+      def withTotal(total: Int): Config[K] =
         Check(total > 0, "total must be positive")
         c.copy(total = Some(total))
 
-      /** The same settings, with `e` deciding what an exhausted lease does. */
-      def withExhaustion(e: Exhaustion): Config = c.copy(exhaustion = e)
+      /** The same settings, with `e` deciding what an exhausted lease does. A `Wait` with a
+        * negative deadline or bound raises.
+        */
+      def withExhaustion(e: Exhaustion): Config[K] =
+        val sound = e match
+          case Exhaustion.Wait(deadline, most) => deadline.length >= 0 && most >= 0
+          case Exhaustion.Fail                 => true
+        Check(sound, "a Wait's deadline and bound must not be negative")
+        c.copy(exhaustion = e)
 
       /** The same settings, destroying an entry idle for longer than `d` when it is next reached
         * for, or swept.
         */
-      def withIdleTimeout(d: FiniteDuration): Config = c.copy(idleTimeout = Some(d))
+      def withIdleTimeout(d: FiniteDuration): Config[K] = c.copy(idleTimeout = Some(d))
+
+      /** The same settings, each entry living between `least` and `most`, drawn when it is built so
+        * that entries built together do not end together, and destroyed past it when it is next
+        * reached for, comes back, or is swept: how a busy pool, whose entries are never idle for
+        * long, follows a server that moves or rotates. A `least` that is not positive, or past
+        * `most`, raises.
+        */
+      def withLifetime(least: FiniteDuration, most: FiniteDuration): Config[K] =
+        Check(least.length > 0 && least <= most, "lifetime must be positive, least to most")
+        c.copy(lifetime = Some((least, most)))
 
       /** The same settings, reporting every [[Event]] to `f`; anything `f` raises is a defect. */
-      def withObserver(f: Event => IO[Unit]): Config = c.copy(observer = f)
+      def withObserver(f: Event => IO[Unit]): Config[K] = c.copy(observer = (_, e) => f(e))
+
+      /** The same settings, reporting every [[Event]] with the key it was done for to `f`: a keyed
+        * pool's events by target. Anything `f` raises is a defect. The key's type is the pool's
+        * where the settings are written in `Pool.keyed`'s call with this the last of their `with`
+        * methods and the call's result type is not declared; elsewhere name it,
+        * `withObserver[Peer]((key, event) => ...)`, or the key is an `Any`.
+        */
+      def withObserver[K2 <: K](f: (K2, Event) => IO[Unit]): Config[K2] = c.copy(observer = f)
     end extension
   end Config
 
@@ -222,7 +268,8 @@ object Pool:
     value: A,
     release: Resource.ExitCase => IO[Unit],
     born: FiniteDuration,
-    idleSince: FiniteDuration
+    idleSince: FiniteDuration,
+    retires: Option[FiniteDuration]
   )
 
   // One key's part: its idle entries, most recently returned first, and how many it holds - idle, lent and being
@@ -251,12 +298,13 @@ object Pool:
     case Build(displaced: Option[Entry[K, A]])
     case Wait(waiter: Waiter[K, A])
     case Full()
+    case Shed()
     case Shut()
 
   /** A pool over `create`, with no key, closed when its own scope ends: every idle entry is
     * destroyed then, and an entry still lent is destroyed when its lease releases it.
     */
-  def apply[E <: Throwable, A <: AnyRef](create: EffResource[E, A], config: Config): EffResource[Nothing, Pool[E, A]] =
+  def apply[E <: Throwable, A <: AnyRef](create: EffResource[E, A], config: Config[Unit]): EffResource[Nothing, Pool[E, A]] =
     apply(create, config, Hooks.none[A])
 
   /** As the two-argument form, with `hooks` checking idle entries before a lease and resetting
@@ -264,7 +312,7 @@ object Pool:
     */
   def apply[E <: Throwable, A <: AnyRef](
     create: EffResource[E, A],
-    config: Config,
+    config: Config[Unit],
     hooks: Hooks[A]
   ): EffResource[Nothing, Pool[E, A]] =
     // One key, so the smaller of its two bounds is the pool's, and what its stats report.
@@ -272,7 +320,7 @@ object Pool:
     open[Unit, E, A, Pool[E, A]](s => new Pool(bounded, s, _ => create, hooks))
 
   /** A pool that builds an entry of key `k` with `create(k)`: connections by target. */
-  def keyed[K, E <: Throwable, A <: AnyRef](create: K => EffResource[E, A], config: Config): EffResource[Nothing, Keyed[K, E, A]] =
+  def keyed[K, E <: Throwable, A <: AnyRef](create: K => EffResource[E, A], config: Config[K]): EffResource[Nothing, Keyed[K, E, A]] =
     keyed(create, config, Hooks.none[A])
 
   /** As the two-argument form of `keyed`, with `hooks`. */
@@ -280,7 +328,7 @@ object Pool:
   // of each arity gives it the entry's type from `create`.
   def keyed[K, E <: Throwable, A <: AnyRef](
     create: K => EffResource[E, A],
-    config: Config,
+    config: Config[K],
     hooks: Hooks[A]
   ): EffResource[Nothing, Keyed[K, E, A]] =
     open[K, E, A, Keyed[K, E, A]](s => new Keyed(config, s, create, hooks))
@@ -289,9 +337,28 @@ object Pool:
   private def open[K, E <: Throwable, A <: AnyRef, P <: Keyed[K, E, A]](make: Ref[IO, State[K, A]] => P): EffResource[Nothing, P] =
     Resource.make(IO.ref(State[K, A](Map.empty, 0, Queue.empty, Nil, closed = false)).map(make))(p => close(p))
 
-  private def most(c: Config): Int = c.total.getOrElse(Int.MaxValue)
+  private def most(c: Config[?]): Int = c.total.getOrElse(Int.MaxValue)
 
-  private def bound(c: Config): Int = math.min(c.capacity, most(c))
+  private def bound(c: Config[?]): Int = math.min(c.capacity, most(c))
+
+  // Why an idle entry ends at `now`, if it does: its lifetime lived out, or idle past the idle timeout.
+  private def ending(c: Config[?], e: Entry[?, ?], now: FiniteDuration): Option[Reason] =
+    if e.retires.exists(now >= _) then Some(Reason.Retired)
+    else if c.idleTimeout.exists(t => now - e.idleSince > t) then Some(Reason.Expired)
+    else None
+
+  // When an entry built at `now` retires: drawn between the lifetime's bounds, where the pool sets one.
+  // The draw is total (`least` is positive, so the span plus one stays within a `Long`) and the sum saturates, so no
+  // bound makes a build raise once its entry exists. The source is the library's own, not a parameter: what the spread
+  // is for, entries and processes retiring apart, needs no source a caller chooses, and a test that needs one instant
+  // sets `least` to `most`.
+  private def retirement(c: Config[?], now: FiniteDuration): IO[Option[FiniteDuration]] =
+    c.lifetime.fold(IO.pure(None)) { (least, most) =>
+      IO {
+        val lived = least.toNanos + scala.util.Random.nextLong(most.toNanos - least.toNanos + 1)
+        Some(FiniteDuration(if now.toNanos > Long.MaxValue - lived then Long.MaxValue else now.toNanos + lived, NANOSECONDS))
+      }
+    }
 
   private def close[K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A]): IO[Unit] =
     p.state
@@ -301,16 +368,16 @@ object Pool:
         (s.copy(slots = slots, total = s.total - idle.length, waiting = Queue.empty, closed = true), (idle, s.waiting))
       }
       .flatMap { (idle, waiting) =>
-        waiting.toList.traverse_(w => w.grant.complete(Grant.Shut()).void) *> destroyAll(p, idle, Reason.Closed)
+        waiting.toList.traverse_(w => w.grant.complete(Grant.Shut()).void) *> destroyAll(p, idle.map(_ -> Reason.Closed))
       }
 
-  private def destroyAll[K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A], es: List[Entry[K, A]], reason: Reason): IO[Unit] =
-    es.foldLeft(IO.pure(Option.empty[Throwable]))((acc, e) =>
-      acc.flatMap(first => destroy(p, e, reason).attempt.map(r => first.orElse(r.left.toOption)))
+  private def destroyAll[K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A], es: List[(Entry[K, A], Reason)]): IO[Unit] =
+    es.foldLeft(IO.pure(Option.empty[Throwable]))((acc, er) =>
+      acc.flatMap(first => destroy(p, er._1, er._2).attempt.map(r => first.orElse(r.left.toOption)))
     ).flatMap(_.fold(IO.unit)(t => IO.raiseError(t)))
 
   private def destroy[K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A], e: Entry[K, A], reason: Reason): IO[Unit] =
-    e.release(Resource.ExitCase.Succeeded).guarantee(p.config.observer(Event.Destroyed(reason)))
+    e.release(Resource.ExitCase.Succeeded).guarantee(p.config.observer(e.key, Event.Destroyed(reason)))
 
   /** A snapshot of `p` across its keys, consistent at one instant. */
   def stats[K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A]): UEff[Stats] =
@@ -325,31 +392,31 @@ object Pool:
       Stats(bound(p.config), sl.fold(0)(_.idle.length), sl.fold(0)(_.lent), s.waiting.count(_.key.equals(key)))
     }
 
-  /** Destroys every idle entry of `p` past its idle timeout, across keys: what a program runs on
-    * its own schedule where idle entries hold what they should give back, such as sockets, between
-    * leases.
+  /** Destroys every idle entry of `p` past its idle timeout or its lifetime, across keys: what a
+    * program runs on its own schedule where idle entries hold what they should give back, such as
+    * sockets, between leases.
     */
   def sweep[K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A]): UEff[Unit] =
-    p.config.idleTimeout.fold(IO.unit) { t =>
+    if p.config.idleTimeout.isEmpty && p.config.lifetime.isEmpty then IO.unit
+    else
       IO.uncancelable(_ =>
         IO.monotonic.flatMap { now =>
           p.state
             .modify { s =>
-              val expired = s.slots.values.toList.flatMap(_.idle.filter(e => now - e.idleSince > t))
+              val ended = s.slots.values.toList.flatMap(_.idle.flatMap(e => ending(p.config, e, now).map(e -> _)))
               val slots = s.slots.flatMap { (k, sl) =>
-                val kept = sl.idle.filterNot(e => now - e.idleSince > t)
+                val kept = sl.idle.filter(e => ending(p.config, e, now).isEmpty)
                 val left = sl.copy(idle = kept, count = sl.count - (sl.idle.length - kept.length))
                 if left.count == 0 then None else Some(k -> left)
               }
-              dispatch(p, s.copy(slots = slots, total = s.total - expired.length)) match
-                case (s2, grants) => (s2, (expired, grants))
+              dispatch(p, s.copy(slots = slots, total = s.total - ended.length)) match
+                case (s2, grants) => (s2, (ended, grants))
             }
-            .flatMap { (expired, grants) =>
-              destroyAll(p, expired, Reason.Expired).guarantee(handOut(grants))
+            .flatMap { (ended, grants) =>
+              destroyAll(p, ended).guarantee(handOut(grants))
             }
         }
       )
-    }
 
   extension [K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A])
     /** Leases an entry of `key` for the resource's scope: an idle one, health-checked and
@@ -364,15 +431,16 @@ object Pool:
         .applyFull[IO, (A, Boolean)] { poll =>
           IO.monotonic.flatMap { start =>
             val deadline = p.config.exhaustion match
-              case Exhaustion.Wait(d) => Some(start + d)
-              case Exhaustion.Fail    => None
+              case Exhaustion.Wait(d, _) => Some(start + d)
+              case Exhaustion.Fail       => None
             obtain(p, key, poll, deadline).map((e, built) => ((e.value, built), (ec: Resource.ExitCase) => giveBack(p, e, ec)))
           }
         }
         // Reported once the entry is the lease's, so an observer that raises fails the lease and the entry goes back.
         .evalMap { (a, built) =>
-          val reported = if built then p.config.observer(Event.Created) *> p.config.observer(Event.Leased(false))
-          else p.config.observer(Event.Leased(true))
+          val reported =
+            if built then p.config.observer(key, Event.Created) *> p.config.observer(key, Event.Leased(false))
+            else p.config.observer(key, Event.Leased(true))
           reported.as(a)
         }
 
@@ -388,7 +456,7 @@ object Pool:
 
   // The next step for a lease of `key`: an idle entry of the key; a build within both bounds, displacing another
   // key's longest-idle entry at the total bound; else a place in the queue, or none under Fail.
-  private def decide[K, A <: AnyRef](c: Config, s: State[K, A], key: K, waiter: => Waiter[K, A]): (State[K, A], Step[K, A]) =
+  private def decide[K, A <: AnyRef](c: Config[K], s: State[K, A], key: K, waiter: => Waiter[K, A]): (State[K, A], Step[K, A]) =
     if s.closed then (s, Step.Shut())
     else
       val sl = s.slots.getOrElse(key, Slot[K, A](Nil, 0, 0))
@@ -408,16 +476,19 @@ object Pool:
                 (s2.copy(slots = s2.slots.updated(key, sl2.copy(count = sl2.count + 1, lent = sl2.lent + 1)), total = s2.total + 1),
                  Step.Build(Some(e))
                 )
-              case None => queue(c, s, waiter)
-          else queue(c, s, waiter)
+              case None => queue(c, s, key, waiter)
+          else queue(c, s, key, waiter)
       end match
 
-  private def queue[K, A <: AnyRef](c: Config, s: State[K, A], waiter: => Waiter[K, A]): (State[K, A], Step[K, A]) =
+  // A place in the queue, under Wait while fewer than its `most` leases wait for the key; else none.
+  private def queue[K, A <: AnyRef](c: Config[K], s: State[K, A], key: K, waiter: => Waiter[K, A]): (State[K, A], Step[K, A]) =
     c.exhaustion match
-      case Exhaustion.Fail    => (s, Step.Full())
-      case Exhaustion.Wait(_) =>
-        val w = waiter
-        (s.copy(waiting = s.waiting.enqueue(w)), Step.Wait(w))
+      case Exhaustion.Wait(_, most) =>
+        if s.waiting.count(_.key.equals(key)) < most then
+          val w = waiter
+          (s.copy(waiting = s.waiting.enqueue(w)), Step.Wait(w))
+        else (s, Step.Shed())
+      case Exhaustion.Fail => (s, Step.Full())
 
   // The longest-idle entry of a key other than `key`.
   private def longestIdle[K, A <: AnyRef](s: State[K, A], key: K): Option[(K, Entry[K, A])] =
@@ -485,7 +556,8 @@ object Pool:
       IO.deferred[Grant[K, A]].flatMap { d =>
         p.state.modify(s => decide(p.config, s, key, new Waiter(key, d))).flatMap {
           case Step.Shut()           => IO.raiseError(new IllegalStateException("pool is closed"))
-          case Step.Full()           => p.config.observer(Event.Exhausted) *> IO.raiseError(Exhausted(bound(p.config)))
+          case Step.Full()           => p.config.observer(key, Event.Exhausted) *> IO.raiseError(Exhausted(bound(p.config)))
+          case Step.Shed()           => p.config.observer(key, Event.Shed) *> IO.raiseError(Exhausted(bound(p.config)))
           case Step.Reuse(e)         => vet(p, key, e, now, poll, deadline)
           case Step.Build(displaced) => build(p, key, displaced, now, poll)
           case Step.Wait(w)          =>
@@ -493,7 +565,7 @@ object Pool:
             poll(w.grant.get.map(Option(_)).timeoutTo(left, IO.pure(None)))
               .onCancel(abandon(p, w))
               .flatMap {
-                case None => abandon(p, w) *> p.config.observer(Event.Exhausted) *> IO.raiseError(Exhausted(bound(p.config)))
+                case None => abandon(p, w) *> p.config.observer(key, Event.Exhausted) *> IO.raiseError(Exhausted(bound(p.config)))
                 case Some(Grant.Reuse(e))         => IO.monotonic.flatMap(t => vet(p, key, e, t, poll, deadline))
                 case Some(Grant.Build(displaced)) => IO.monotonic.flatMap(t => build(p, key, displaced, t, poll))
                 case Some(Grant.Shut())           => IO.raiseError(new IllegalStateException("pool is closed"))
@@ -516,7 +588,8 @@ object Pool:
           }
       }
 
-  // An idle entry a lease reached for: lent when unexpired and healthy, else destroyed and the lease tried again.
+  // An idle entry a lease reached for: lent when unexpired, within its lifetime and healthy, else destroyed and the
+  // lease tried again.
   private def vet[K, E <: Throwable, A <: AnyRef](
     p: Keyed[K, E, A],
     key: K,
@@ -525,9 +598,9 @@ object Pool:
     poll: Poll[IO],
     deadline: Option[FiniteDuration]
   ): IO[(Entry[K, A], Boolean)] =
-    val expired = p.config.idleTimeout.exists(t => now - e.idleSince > t)
+    val ended = ending(p.config, e, now)
     val verdict: IO[Option[Reason]] =
-      if expired then IO.pure(Some(Reason.Expired))
+      if ended.nonEmpty then IO.pure(ended)
       else poll(p.hooks.healthy(e.value, Age(now - e.idleSince, now - e.born)).absolve).map(ok => if ok then None else Some(Reason.Unhealthy))
     // A check that raises or is cancelled destroys the entry: nothing vouched for it, and a probe cut off part-way can
     // leave a connection mid-exchange.
@@ -558,7 +631,7 @@ object Pool:
           case Outcome.Succeeded(_) => IO.unit
           case _                    => release(p, key)
         }
-        .map((a, rel) => (Entry(key, a, rel, now, now), true))
+        .flatMap((a, rel) => retirement(p.config, now).map(r => (Entry(key, a, rel, now, now, r), true)))
 
   // A lent place of `key` given back with no entry in it - a build that failed, an entry destroyed - and waiting
   // leases served from the room it leaves.
@@ -609,25 +682,28 @@ object Pool:
   private def discard[K, E <: Throwable, A <: AnyRef](p: Keyed[K, E, A], e: Entry[K, A], reason: Reason): IO[Unit] =
     destroy(p, e, reason).handleErrorWith(t => IO.executionContext.flatMap(ec => IO(ec.reportFailure(t))))
 
-  // An entry comes back: destroyed when the pool closed or it was invalidated; otherwise reset, and kept only when
-  // the reset says so - all before any waiting lease can receive it.
+  // An entry comes back: destroyed when the pool closed, it was invalidated, or it has lived out its lifetime; otherwise
+  // reset, and kept only when the reset says so - all before any waiting lease can receive it.
   private def giveBack[K, E <: Throwable, A <: AnyRef](
     p: Keyed[K, E, A],
     e: Entry[K, A],
     @scala.annotation.unused ec: Resource.ExitCase): IO[Unit] =
     val decide: IO[Option[Reason]] =
-      p.state.modify[Option[Reason]] { s =>
-        val invalid = s.invalidated.exists(_ eq e.value)
-        val cleared = s.invalidated.filterNot(_ eq e.value)
-        if s.closed then (s.copy(invalidated = cleared), Some(Reason.Closed))
-        else if invalid then (s.copy(invalidated = cleared), Some(Reason.Invalidated))
-        else (s.copy(invalidated = cleared), None)
+      IO.monotonic.flatMap { now =>
+        p.state.modify[Option[Reason]] { s =>
+          val invalid = s.invalidated.exists(_ eq e.value)
+          val cleared = s.invalidated.filterNot(_ eq e.value)
+          if s.closed then (s.copy(invalidated = cleared), Some(Reason.Closed))
+          else if invalid then (s.copy(invalidated = cleared), Some(Reason.Invalidated))
+          else if e.retires.exists(now >= _) then (s.copy(invalidated = cleared), Some(Reason.Retired))
+          else (s.copy(invalidated = cleared), None)
+        }
       }
     decide.flatMap {
       case Some(reason) => end(p, e, reason)
       case None         =>
         p.hooks.reset(e.value).absolve.attempt.flatMap {
-          case Right(true)  => unlend(p, e, idle = false).flatMap(_.fold(p.config.observer(Event.Returned))(end(p, _, Reason.Closed)))
+          case Right(true) => unlend(p, e, idle = false).flatMap(_.fold(p.config.observer(e.key, Event.Returned))(end(p, _, Reason.Closed)))
           case Right(false) => end(p, e, Reason.Unreset)
           case Left(defect) => end(p, e, Reason.Unreset) *> IO.raiseError(defect)
         }

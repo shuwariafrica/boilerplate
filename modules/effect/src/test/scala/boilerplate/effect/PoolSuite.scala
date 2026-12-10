@@ -90,7 +90,7 @@ class PoolSuite extends CatsEffectSuite:
     run {
       for
         f <- Factory.make
-        r <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(5.seconds))).use { p =>
+        r <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(5.seconds, Int.MaxValue))).use { p =>
                val holder = p.lease.use(_ => IO.sleep(2.seconds)).absolve
                val waiter = IO.sleep(100.millis) *> p.lease.use(a => IO.pure(a.id)).absolve
                IO.both(holder, waiter).map(_._2)
@@ -105,7 +105,7 @@ class PoolSuite extends CatsEffectSuite:
     run {
       for
         f <- Factory.make
-        r <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(1.second))).use { p =>
+        r <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(1.second, Int.MaxValue))).use { p =>
                val holder = p.lease.use(_ => IO.sleep(3.seconds)).absolve
                val waiter = IO.sleep(100.millis) *> p.lease.use(_ => IO.unit).either.absolve
                IO.both(holder, waiter).map(_._2).flatMap(w => p.lease.use(a => IO.pure((w, a.id))).absolve)
@@ -117,7 +117,7 @@ class PoolSuite extends CatsEffectSuite:
     run {
       for
         f <- Factory.make
-        r <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(10.seconds))).use { p =>
+        r <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(10.seconds, Int.MaxValue))).use { p =>
                p.lease
                  .use { _ =>
                    for
@@ -138,7 +138,7 @@ class PoolSuite extends CatsEffectSuite:
       for
         f <- Factory.make
         order <- IO.ref(List.empty[Int])
-        _ <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(30.seconds))).use { p =>
+        _ <- Pool(f.create, Config(1).withExhaustion(Exhaustion.Wait(30.seconds, Int.MaxValue))).use { p =>
                def waiter(label: Int, after: FiniteDuration) =
                  IO.sleep(after) *> p.lease.use(_ => order.update(label :: _) *> IO.sleep(1.second)).absolve
                p.lease.use(_ => IO.sleep(2.seconds)).absolve.both(waiter(1, 100.millis).both(waiter(2, 200.millis))).void
@@ -267,7 +267,7 @@ class PoolSuite extends CatsEffectSuite:
       for
         f <- Factory.make
         events <- IO.ref(List.empty[Event])
-        config = Config(1).withExhaustion(Exhaustion.Wait(10.seconds)).withObserver(e => events.update(e :: _))
+        config = Config(1).withExhaustion(Exhaustion.Wait(10.seconds, Int.MaxValue)).withObserver(e => events.update(e :: _))
         st <- Pool(f.create, config).use { p =>
                 p.lease
                   .use { _ =>
@@ -355,7 +355,7 @@ class PoolSuite extends CatsEffectSuite:
   private def resetting(f: Factory, resets: Ref[IO, List[Int]], refuse: Ref[IO, Boolean], events: Ref[IO, List[Event]]) =
     Pool(
       f.create,
-      Config(1).withExhaustion(Exhaustion.Wait(1.hour)).withObserver(e => events.update(e :: _)),
+      Config(1).withExhaustion(Exhaustion.Wait(1.hour, Int.MaxValue)).withObserver(e => events.update(e :: _)),
       Pool.Hooks.reset(c => (resets.update(c.id :: _) *> IO.sleep(1.second) *> refuse.get.map(!_)): UEff[Boolean])
     )
 

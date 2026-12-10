@@ -22,6 +22,8 @@ package docs.nativeinterop
 
 import scala.scalanative.unsafe.*
 
+import cats.effect.IO
+
 import boilerplate.*
 
 // What native-interop.md leaves to its reader: the C functions it calls, declared and never linked.
@@ -42,6 +44,7 @@ import boilerplate.*
     compare: CFuncPtr5[CVoidPtr, CInt, CVoidPtr, CInt, CVoidPtr, CInt],
     destroy: CFuncPtr1[CVoidPtr, Unit]
   ): CInt = extern
+  def sqlite3_errmsg(db: Ptr[Byte]): CString = extern
   def sqlite3_libversion(): CString = extern
   def sqlite3_progress_handler(db: Ptr[Byte], period: CInt, poll: CFuncPtr1[CVoidPtr, CInt], data: CVoidPtr): Unit = extern
   @blocking def sqlite3_step(stmt: Ptr[Byte]): CInt = extern
@@ -56,3 +59,8 @@ final val SQLITE_UTF8 = 1
 
 final class Collation:
   def compare(a: Slice[Read], b: Slice[Read]): Int = a.length - b.length
+
+// A completion a C library's worker thread reports, owning the request C allocated.
+final case class Completion(request: Long)
+val free: Completion => IO[Unit] = _ => IO.unit
+def freeNow(request: Long): Unit = ()

@@ -142,14 +142,42 @@ def encode(h: Header): Either[Malformed | SliceError.TooLong, Slice[Write]] =
 - The memory starts at 64 bytes, or `build(capacity)(f)`'s, and doubles. A writer kept past its build writes to fresh
   memory, never the bytes it gave.
 
+### Into an array the program holds: `Writer.into`
+
+`Writer.into(buffer)(f)` builds from the start of an array the program already holds, such as the one its write
+takes, and gives a view of the bytes written: in `buffer` when they fit, with nothing allocated for them, and past it
+in fresh memory grown as `build` grows, the view's length saying which.
+
+```scala
+import boilerplate.*
+import boilerplate.codec.Malformed
+
+def sendFrame(held: Array[Byte], payload: Slice[Read]): Either[Malformed | SliceError.TooLong, Unit] =
+  Writer.into(held)(w => { w.writeBE[Int](payload.length); w.bytes(payload) }).map { frame =>
+    if frame.length <= held.length then send(held, frame.length) else sendView(frame)
+  }
+```
+
+- Where the bytes fit, the view is `buffer`'s, changed by its next use, another `into` among them: copy it out before
+  reusing `buffer` while anything still reads it. Past `buffer`, its first bytes hold the message's first ones, so a
+  caller that built a secret wipes both; the memory a build grows through, and a refused or raised build's, is
+  cleared before it is let go.
+- `bytes` raises `IllegalArgumentException` for a view of bytes the build has already written over, such as a payload
+  an earlier `into` built in the same array. To frame a message in `buffer`, reserve its header, write the message and
+  fill the header in, in one build. `f` starts no other `into` on `buffer`, which would write over this build's bytes.
+- `reserve` zeroes what it reserves, whatever `buffer` held. Refusals are `build`'s, and a writer kept past the build
+  writes fresh memory, never `buffer`.
+
 ## Enforcing a view's lifetime
 
-The functions that lend a view to a continuation - `Secret.use`, `Secret.fill`, and on Scala Native
+The functions that lend a view to a continuation - `Secret.use`, `Secret.fill`, `Bytes.fill`, and on Scala Native
 `Slice.borrowing`, `NativeBuffer.use`, `span` and `fit`; in `boilerplate-effect`, `wiping` and `useEff` - declare it
-as `Slice[P]^`. A file that imports `language.experimental.captureChecking` cannot then let the view, a view
-re-sliced from it, or a closure over it outlive the call. `Reader.parse` and `Writer.build` lend their reader and
-writer the same way, and a view or a child a reader gives cannot leave the parse either. A file without the import
-compiles as before, so the check is opted into per file.
+as `Slice[P]^`. A file that imports `language.experimental.captureChecking` cannot then return the view, or a view
+re-sliced from it, from the call, nor store it in a field typed for a view. `Reader.parse` and `Writer.build` lend
+their reader and writer the same way, and a view or a child a reader gives is held to the parse likewise. A view held
+by a closure or an effect value, added to a Java collection, or widened to `Any` is not refused in every form, so copy
+it out with `toArray` before anything that runs after the call. A file without the import compiles as before, so the
+check is opted into per file.
 
 ```scala
 import language.experimental.captureChecking
@@ -191,6 +219,56 @@ def retire(): Unit = key.destroy()
 
 `boilerplate-effect` adds `useEff`, which holds the read guard until the effect the continuation returns completes,
 and `Secret.scoped`, a resource that destroys the secret on release ([Typed effects](effect.md#views-across-an-effect)).
+
+## Owned bytes: `Bytes`
+
+A `Bytes` owns bytes that are data - a change log's payload, a column's value, a key, a salt - where a `Slice` borrows
+memory another owner keeps and a `Secret` erases what it holds. It is equal, hashed and ordered by its contents and
+printed in hex, so a case class or a map key holding one compares as its bytes do:
+
+```scala
+import boilerplate.*
+
+final case class Change(key: Bytes, payload: Bytes) derives CanEqual
+
+def change(key: Array[Byte], column: Slice[Read]): Change =
+  Change(Bytes(key), Bytes.fill(column.length)(view => { val _ = column.copyInto(view) }))
+```
+
+- `Bytes(source)` copies a view or an array. `Bytes.fill(n)(init)` lends `init` a writable view of the value's own
+  `n` bytes for that call, so no copy is made; a negative `n` raises `IllegalArgumentException`.
+- `toSlice` is a read view of the bytes themselves, with no copy, for a `Reader`, a write or C; `toArray` copies.
+  `length`, `isEmpty` and `b(i)` read. A value does not change while nothing that runs after `fill` writes through
+  `fill`'s view and C writes nothing through `toSlice`'s pointer.
+- The `Ordering` compares byte by byte as unsigned numbers, a shorter run before every longer one it begins: the order
+  SQLite gives BLOBs and a store keeps its keys in.
+- `toString` shows the bytes in hex up to 32 of them, and past that the first 32 and the length.
+- In `boilerplate-fs2`, `toChunk` gives fs2 the bytes themselves and `chunk.toBytes` copies a chunk once
+  ([Streams](streams.md)).
+
+## Half-precision values: `Float16` and `BFloat16`
+
+`Float16` is IEEE 754 binary16, whose largest finite value is 65,504, and `BFloat16` is bfloat16, a `Float`'s range at
+a third of its precision: numbers kept at half a `Float`'s size, as a vector store or a model's tensors keep them, and
+computed on as `Float`s. Each is its 16-bit encoding, a `Short` at run time, read and written as one:
+
+```scala
+import boilerplate.*
+
+// The i-th value of a vector stored as little-endian binary16.
+def element(vector: Slice[Read], i: Int): Float = Float16.bits(vector.readLE[Short](2 * i)).toFloat
+def store(vector: Slice[Write], i: Int, x: Float): Unit = vector.writeLE[Short](2 * i, Float16(x).bits)
+```
+
+- `Float16(f)` and `BFloat16(f)` round to the nearest value, ties to even, and to infinity past the largest finite
+  value; a NaN stays a NaN of its sign. `toFloat` is exact, a NaN as a quiet NaN of its sign.
+- `bits(encoding)` takes an encoding and the accessor `bits` gives it back. An `Int` literal is not narrowed to an
+  encoding: write a constant as `0x3c00.toShort`.
+- Two values are equal when their encodings are, so `+0` and `-0` differ and a NaN equals its own encoding. `toString`
+  shows the encoding's number; print `toFloat`.
+- On the JVM, binary16 converts through the JDK's `Float.floatToFloat16` and `Float.float16ToFloat`, which give a
+  NaN's payload bits as the JDK's code is compiled at the time; whether it is a NaN, and its sign, never vary. Every
+  other conversion, on every platform, gives the same results.
 
 ## A set of an enum's cases: `EnumSet`
 

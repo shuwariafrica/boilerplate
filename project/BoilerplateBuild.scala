@@ -72,6 +72,8 @@ object BoilerplateBuild extends AutoPlugin:
   // Scaladoc's site root defaults to ./docs, which holds the documentation site's pages; a test API takes one that
   // does not exist (a module's own API takes its options from DocsSite).
   private def compilerSettings = List(
+    // Moves into sbt-shuwari once that plugin sets the Java target.
+    scalacOptions ++= List("-java-output-version", "25"),
     Compile / compile / scalacOptions ++= compilerOptions,
     Test / compile / scalacOptions ++= compilerOptions,
     Test / doc / scalacOptions := List("-siteroot", (target.value / "no-site").getAbsolutePath)

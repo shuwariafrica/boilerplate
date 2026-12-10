@@ -29,8 +29,8 @@ import boilerplate.codec.Malformed
 import boilerplate.codec.UTF8
 
 /** Writes bytes in order into memory that grows to hold them: a layout of scalars, bytes and text,
-  * built by [[Writer$.build build]] and valid inside its function. Text that UTF-8 cannot encode
-  * ends the build with `Malformed`.
+  * built by [[Writer$.build build]], or into the caller's array by [[Writer$.into into]], and valid
+  * inside its function. Text that UTF-8 cannot encode ends the build with `Malformed`.
   */
 final class Writer private (
   // Visible to the package for the writers that join it - order-preserving encodings - as extensions over `buffer`
@@ -39,6 +39,11 @@ final class Writer private (
   private var at: Int, // scalafix:ok DisableSyntax.var
   private val scope: Writer.Scope
 ):
+  // The caller's array `into` began in, and how much of it this writer wrote before growing past it: a view of those
+  // bytes reads bytes written over, whichever memory the writer writes now.
+  private var origin: Array[Byte] = Writer.Detached // scalafix:ok DisableSyntax.var
+  private var originWritten: Int = 0 // scalafix:ok DisableSyntax.var
+
   /** The number of bytes written. */
   def position: Int = at
 
@@ -86,8 +91,15 @@ final class Writer private (
       case _: Long  => putLE(within(offset, 8), v.asInstanceOf[Long], 8) // scalafix:ok DisableSyntax.asInstanceOf
       case _        => error("Writer.writeLE at an offset writes a Short, Int or Long")
 
-  /** Writes the bytes of `bytes`. */
+  /** Writes the bytes of `bytes`. A view of bytes this writer has already written over - in the
+    * array given to [[Writer$.into into]], before or after the build grew past it - raises, since
+    * they are no longer the view's.
+    */
   def bytes(bytes: Slice[Read]^): Unit =
+    Check(
+      !Slice.overlaps(bytes, buffer, at) && !Slice.overlaps(bytes, origin, originWritten),
+      "a view of bytes this writer has written over: write it in this build, reserving its header, or in other memory"
+    )
     val o = take(bytes.length)
     val _ = bytes.copyInto(Slice.of(buffer, o, bytes.length))
 
@@ -106,7 +118,10 @@ final class Writer private (
     */
   def reserve(n: Int): Int =
     Check(n >= 0, "reserve takes a non-negative count")
-    take(n)
+    val o = take(n)
+    // Memory a caller passes to `into` holds earlier bytes, so the reserved ones are zeroed here, not assumed.
+    java.util.Arrays.fill(buffer, o, o + n, 0.toByte)
+    o
 
   // The offset of `n` more bytes, growing the buffer to hold them: doubled, or to what they need when that is more.
   @publicInBinary private[boilerplate] def take(n: Int): Int =
@@ -121,6 +136,10 @@ final class Writer private (
     val doubled = if buffer.length > Writer.Most / 2 then Writer.Most else math.max(buffer.length * 2, 16)
     val next = new Array[Byte](math.max(need, doubled))
     System.arraycopy(buffer, 0, next, 0, at)
+    if buffer eq origin then originWritten = at
+    // In `into`, memory past the caller's array holds the message and is reached by nothing else once left: cleared as it
+    // is left, so a secret built there leaves no copy the caller cannot wipe.
+    else if !(origin eq Writer.Detached) then java.util.Arrays.fill(buffer, 0, at, 0.toByte)
     buffer = next
 
   // As Reader's: past its build a writer raises an ordinary defect.
@@ -174,6 +193,41 @@ object Writer:
       Right(w.finish())
     catch case e: Exit if e.scope eq scope => Left(e.error)
     finally scope.open = false
+
+  /** Runs `f` on a writer over `buffer`, memory the caller holds and may use again, from its start,
+    * giving a view of the bytes it wrote: in `buffer` when they fit, so the caller hands its own
+    * memory to its I/O and nothing is allocated for them, and in fresh memory past it, grown as
+    * [[Writer$.build(f* build]] grows, the view's length saying which. Refusals as `build`'s.
+    *
+    * When they fit, the view is `buffer`'s bytes, changed by its next use, another `into` among
+    * them: copy it out before reusing `buffer` while anything still reads it. Past `buffer`, its
+    * leading bytes are the message's first ones and the view is fresh memory, so a caller that
+    * built a secret wipes both; the memory a build grows through, and a refused build's, is cleared
+    * before it is let go. `f` reads no view of `buffer`'s bytes it has written over - one passed to
+    * `bytes` raises - and starts no other `into` on `buffer`, which would write over this build's
+    * bytes. To frame a message in `buffer`, reserve its header, write the message, and fill the
+    * header in, in one build.
+    */
+  // Not `inline`: inlining substitutes `f` at the call site, where the capture constraint is not enforced.
+  def into(buffer: Array[Byte])(f: Writer^ => Unit): Either[Malformed | SliceError.TooLong, Slice[Write]] =
+    val scope = Scope()
+    val w = new Writer(buffer, 0, scope)
+    w.origin = buffer
+    try
+      f(w)
+      Right(w.finish())
+    catch case e: Exit if e.scope eq scope => Left(e.error)
+    finally
+      scope.open = false
+      // A refusal or a raise after the build grew past `buffer` leaves the grown memory unreached: cleared before it goes.
+      if !(w.buffer eq buffer) && !(w.buffer eq Detached) then java.util.Arrays.fill(w.buffer, 0, w.at, 0.toByte)
+      // After a refusal too: the memory is the caller's, so a writer `f` kept must never reach it again, nor hold it.
+      w.buffer = Detached
+      w.at = 0
+      w.origin = Detached
+      w.originWritten = 0
+    end try
+  end into
 
   // The most bytes one array holds on every platform the library runs on.
   final private val Most = Int.MaxValue - 8

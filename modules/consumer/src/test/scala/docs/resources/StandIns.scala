@@ -20,6 +20,8 @@
  */
 package docs.resources
 
+import cats.effect.IO
+
 import boilerplate.TypedError
 import boilerplate.effect.*
 
@@ -48,3 +50,4 @@ val hangUp: Socket => UEff[Unit] = _ => Eff.unit
 val ping: Socket => UEff[Boolean] = _ => Eff.succeed(true)
 val query: Request = Request()
 val send: (Socket, Request) => Eff[NetError, Reply] = (_, _) => Eff.succeed(Reply())
+val record: (Host, Pool.Event) => IO[Unit] = (_, _) => IO.unit

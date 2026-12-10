@@ -28,9 +28,11 @@ import munit.ScalaCheckSuite
 import org.scalacheck.Gen
 import org.scalacheck.Prop.forAll
 
+import boilerplate.Bytes
 import boilerplate.Slice
 
 class ChunksSuite extends ScalaCheckSuite:
+  import ChunksSuite.parts
 
   test("toSlice of an array chunk views the chunk's own array at its offset, with no copy"):
     val array = Array.tabulate[Byte](64)(_.toByte)
@@ -80,4 +82,59 @@ class ChunksSuite extends ScalaCheckSuite:
       .compile
       .toList
     assertEquals(out.map(_.toList), List.tabulate(100)(_.toByte).grouped(7).map(g => List(g.sum.toByte)).toList)
+  test("copyInto copies a chunk of several arrays and kinds, in order, into a view"):
+    val out = new Array[Byte](parts.size)
+    assertEquals(parts.copyInto(Slice.of(out)), parts.size)
+    assertEquals(out.toList, parts.toList)
+
+  test("copyInto stops at the shorter of chunk and view, returning the bytes copied"):
+    val short = new Array[Byte](4)
+    val long = new Array[Byte](parts.size + 3)
+    assertEquals(parts.copyInto(Slice.of(short)), 4)
+    assertEquals(short.toList, parts.toList.take(4))
+    assertEquals(parts.copyInto(Slice.of(long)), parts.size)
+    assertEquals(long.toList, parts.toList ++ List[Byte](0, 0, 0))
+
+  test("copyInto of a nested composite chunk, at every view length, copies what toSlice then copyInto copies"):
+    val nested = parts ++ (Chunk.array(Array[Byte](5, 6)) ++ parts)
+    (0 to nested.size + 1).foreach { k =>
+      val ours = new Array[Byte](k)
+      val theirs = new Array[Byte](k)
+      assertEquals(nested.copyInto(Slice.of(ours)), nested.toSlice.copyInto(Slice.of(theirs)), s"view of $k")
+      assertEquals(ours.toList, theirs.toList, s"view of $k")
+    }
+
+  // fs2 builds these over a boxed array: `Chunk.from` of a `List`, a `filter` of a chunk over no array, and the chunk
+  // `Stream.emits` makes of a `List`.
+  test("copyInto and toBytes of chunks fs2 builds over a boxed array copy their bytes"):
+    val boxed = List(
+      Chunk.from(List[Byte](1, 2, 3)),
+      Chunk.from(Vector[Byte](1, 2, 3, 4)).filter(_ != 4),
+      Stream.emits(List[Byte](1, 2, 3)).chunks.toList.head
+    )
+    boxed.foreach { c =>
+      val out = new Array[Byte](3)
+      assertEquals(c.copyInto(Slice.of(out)), 3)
+      assertEquals(out.toList, List[Byte](1, 2, 3))
+      assertEquals(c.toBytes, Bytes(Array[Byte](1, 2, 3)))
+    }
+
+  test("toChunk hands fs2 a Bytes' own array; toBytes copies a chunk once, and the round trip is equal"):
+    val b = Bytes(Array[Byte](1, 2, 3, 4))
+    val composite = Chunk.array(Array[Byte](1, 2)) ++ Chunk.array(Array[Byte](3, 4))
+    assert(b.toChunk.toArraySlice.values eq b.toChunk.toArraySlice.values)
+    assertEquals(b.toChunk.toBytes, b)
+    assertEquals(composite.toBytes, b)
+
+  test("toBytes is a copy: the chunk's array changing after leaves the value as it was"):
+    val a = Array[Byte](5, 6)
+    val b = Chunk.array(a).toBytes
+    a(0) = 0
+    assertEquals(b, Bytes(Array[Byte](5, 6)))
 end ChunksSuite
+
+object ChunksSuite:
+  // A chunk of several arrays and of every kind: two arrays, one at an offset, a singleton and a vector.
+  val parts: Chunk[Byte] =
+    Chunk.array(Array[Byte](1, 2, 3)) ++ Chunk.array(Array.tabulate[Byte](8)(i => (10 + i).toByte), 2, 4) ++
+      Chunk.singleton(99.toByte) ++ Chunk.from(Vector[Byte](7, 8))

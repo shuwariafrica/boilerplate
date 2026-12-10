@@ -28,3 +28,5 @@ import boilerplate.*
 def hmac(key: Slice[Read]^, message: Slice[Read]^): Array[Byte] = Array(key.length.toByte, message.length.toByte)
 def fillRandom(view: Slice[Write]^): Unit = view.wipe()
 def keyFromBackend(): Array[Byte] = new Array[Byte](32)
+def send(memory: Array[Byte], length: Int): Unit = ()
+def sendView(bytes: Slice[Read]): Unit = ()

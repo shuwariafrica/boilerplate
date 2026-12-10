@@ -25,6 +25,8 @@ import java.nio.charset.StandardCharsets
 import munit.FunSuite
 
 class CodecSuite extends FunSuite:
+  import CodecSuite.*
+
   private def bytes(s: String): Array[Byte] = s.getBytes(StandardCharsets.US_ASCII)
   private def text(b: Array[Byte]): String = new String(b, StandardCharsets.US_ASCII)
 
@@ -179,4 +181,116 @@ class CodecSuite extends FunSuite:
     Base64.decode("Zg") match
       case Left(Malformed(detail)) => assertEquals(detail, "length is not a multiple of four")
       case other                   => fail(s"expected Malformed, got ${other.toString}")
+  // Base64Unpadded: the standard alphabet without padding, as PHC password strings carry salts and hashes. The vectors
+  // are the argon2 reference's (phc-winner-argon2 20190702: src/test.c:77-80, README.md:82-83).
+  private def hex(s: String): Array[Byte] = s.grouped(2).map(h => Integer.parseInt(h, 16).toByte).toArray
+
+  private def bothWays(plain: Array[Byte], encoded: String): Unit =
+    assertEquals(Base64Unpadded.encode(plain), encoded)
+    assertEquals(Base64Unpadded.decode(encoded).map(_.toList), Right(plain.toList))
+
+  // Base64's encoding with its padding dropped, and decoded back.
+  private def roundTrips(plain: Array[Byte]): Unit =
+    val encoded = Base64Unpadded.encode(plain)
+    assertEquals(encoded, Base64.encode(plain).reverse.dropWhile(_ == '=').reverse)
+    assertEquals(Base64Unpadded.decode(encoded).map(_.toList), Right(plain.toList), encoded)
+
+  private def shown(d: Decoding): Either[String, List[Byte]] = d.fold(e => Left(e.getMessage), b => Right(b.toList))
+
+  private def decodesAsTable(text: String): Unit =
+    forms.foreach((name, _, decode, _, tableDecode) => assertEquals(shown(decode(text)), shown(tableDecode(text)), s"$name of $text"))
+
+  test("each base64 form encodes as the table-driven reference: every string of 0 to 2 bytes, 64 seeded of each length to 64"):
+    val random = new scala.util.Random(64)
+    val inputs = Iterator(Array.empty[Byte]) ++ (0 until 256).iterator.map(a => Array(a.toByte)) ++
+      (0 until 65536).iterator.map(ab => Array((ab >> 8).toByte, ab.toByte)) ++
+      (3 to 64).iterator.flatMap(n => Iterator.fill(64)(Array.fill(n)(random.nextInt(256).toByte)))
+    inputs.foreach(b =>
+      forms.foreach((name, encode, _, tableEncode, _) => assertEquals(encode(b), tableEncode(b), s"$name of ${b.mkString(",")}"))
+    )
+
+  test("each base64 form decodes as the table-driven reference: every 1 to 3 characters over the alphabets, = and one other"):
+    val chars = (standard + "-_=\u00e9").toVector
+    chars.foreach(a => decodesAsTable(a.toString))
+    for a <- chars; b <- chars do decodesAsTable(s"$a$b")
+    for a <- chars; b <- chars; c <- chars do decodesAsTable(s"$a$b$c")
+    for a <- chars; b <- chars do decodesAsTable(s"QU$a$b")
+
+  test("every one of the 65,536 characters decodes in each base64 form as the table-driven reference, in a full group and a short one"):
+    (0 until 65536).foreach { k =>
+      val c = k.toChar
+      decodesAsTable(s"QUJ$c")
+      decodesAsTable(s"Q$c")
+    }
+
+  test("Base64Unpadded carries argon2's PHC salt and its hashes of 32 and 24 bytes, + among them, both ways"):
+    bothWays("somesalt".getBytes(StandardCharsets.US_ASCII), "c29tZXNhbHQ")
+    bothWays(hex("f6c4db4a54e2a370627aff3db6176b94a2a209a62c8e36152711802f7b30c694"), "9sTbSlTio3Biev89thdrlKKiCaYsjjYVJxGAL3swxpQ")
+    bothWays(hex("45d7ac72e76f242b20b77b9bf9bf9d5915894e669a24e6c6"), "RdescudvJCsgt3ub+b+dWRWJTmaaJObG")
+
+  test("Base64Unpadded round-trips every byte string of 0 to 2 bytes, its encoding Base64's with the padding dropped"):
+    roundTrips(Array.empty[Byte])
+    (0 until 256).foreach(a => roundTrips(Array(a.toByte)))
+    (0 until 65536).foreach(ab => roundTrips(Array((ab >> 8).toByte, ab.toByte)))
+
+  test("Base64Unpadded round-trips 64 seeded strings of each length from 3 to 64 bytes as Base64's with the padding dropped"):
+    val random = new scala.util.Random(20)
+    (3 to 64).foreach(n => (0 until 64).foreach(_ => roundTrips(Array.fill(n)(random.nextInt(256).toByte))))
+
+  test("Base64Unpadded decodes every two-character final group exactly when its unused four bits are zero, back to itself"):
+    (0 until 64 * 64).foreach { k =>
+      val t = s"${standard(k / 64)}${standard(k % 64)}"
+      Base64Unpadded.decode(t) match
+        case Right(b) => assertEquals((k % 64 & 0x0f, Base64Unpadded.encode(b)), (0, t))
+        case Left(e)  => assertEquals((k % 64 & 0x0f) != 0 && e.getMessage == "non-canonical trailing bits", true, t)
+    }
+
+  test("Base64Unpadded decodes every three-character final group exactly when its unused two bits are zero, back to itself"):
+    (0 until 64 * 64 * 64).foreach { k =>
+      val t = s"${standard(k / 4096)}${standard(k / 64 % 64)}${standard(k % 64)}"
+      Base64Unpadded.decode(t) match
+        case Right(b) => assertEquals((k % 64 & 0x03, Base64Unpadded.encode(b)), (0, t))
+        case Left(e)  => assertEquals((k % 64 & 0x03) != 0 && e.getMessage == "non-canonical trailing bits", true, t)
+    }
+
+  test("Base64Unpadded refuses a length of one modulo four: every single character, and four characters and one"):
+    standard.foreach { c =>
+      assertEquals(Base64Unpadded.decode(c.toString), Left(Malformed("impossible length")))
+      assertEquals(Base64Unpadded.decode("QUJD" + c), Left(Malformed("impossible length")))
+    }
+
+  test("Base64Unpadded refuses padding, the URL alphabet, and every other character in any place"):
+    List("QQ==", "QQ=", "QUI=", "QUJD====", "Q-", "Q_", "QUJ-").foreach(t => assert(Base64Unpadded.decode(t).isLeft, t))
+    (0 until 256).map(_.toChar).filterNot(standard.contains(_)).foreach { c =>
+      (0 until 4).foreach(i => assert(Base64Unpadded.decode("QUJD".updated(i, c)).isLeft, s"$c at $i"))
+    }
+end CodecSuite
+
+object CodecSuite:
+  val standard = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  type Decoding = Either[Malformed, Array[Byte]]
+  // Each form beside the table-driven reference's.
+  val forms: List[(String, Array[Byte] => String, String => Decoding, Array[Byte] => String, String => Decoding)] = List(
+    (
+      "Base64",
+      b => Base64.encode(b),
+      t => Base64.decode(t),
+      b => TableBase64.encode(boilerplate.Slice.of(b), TableBase64.stdAlphabet, pad = true),
+      t => TableBase64.decode(t, TableBase64.stdInverse, padded = true)
+    ),
+    (
+      "Base64Url",
+      b => Base64Url.encode(b),
+      t => Base64Url.decode(t),
+      b => TableBase64.encode(boilerplate.Slice.of(b), TableBase64.urlAlphabet, pad = false),
+      t => TableBase64.decode(t, TableBase64.urlInverse, padded = false)
+    ),
+    (
+      "Base64Unpadded",
+      b => Base64Unpadded.encode(b),
+      t => Base64Unpadded.decode(t),
+      b => TableBase64.encode(boilerplate.Slice.of(b), TableBase64.stdAlphabet, pad = false),
+      t => TableBase64.decode(t, TableBase64.stdInverse, padded = false)
+    )
+  )
 end CodecSuite

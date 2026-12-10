@@ -85,8 +85,10 @@ object Slice:
 
   /** Runs `f` on a read view of `length` bytes at `ptr`, valid for that call alone; the caller
     * keeps the memory alive across it. A caller that imports
-    * `language.experimental.captureChecking` cannot let the view, or one re-sliced from it, escape
-    * `f`; copy out with `toArray` to keep the bytes.
+    * `language.experimental.captureChecking` cannot return the view, or one re-sliced from it, from
+    * `f`, nor store it in a field typed for a view; held by a closure, an effect value or a Java
+    * container, or widened to `Any`, it is not refused, so copy out with `toArray` before anything
+    * that runs after `f`.
     */
   // Not `inline`: inlining substitutes the continuation at the call site, where the capture constraint is
   // not enforced and the escape this exists to refuse compiles.
@@ -105,6 +107,14 @@ object Slice:
 
   // A view of `length` bytes at `ptr` with permission `P`, for a Span's `bytes`, which keeps the span's permission.
   private[boilerplate] def view[P <: Read](ptr: Ptr[Byte], length: Int): Slice[P] = new Slice[P](ptr, length)
+
+  // Whether `s` views any of `array`'s first `until` bytes: a writer refuses to copy a view of the bytes it has written
+  // over. A view of other memory lies wholly outside the array, so its start decides.
+  private[boilerplate] def overlaps(s: Slice[?]^, array: Array[Byte], until: Int): Boolean =
+    until > 0 && s.length > 0 && {
+      val d = (s.unsafePtr - array.at(0)).toLong
+      d >= 0 && d < until
+    }
 
   private def pointer(ptr: Ptr[?] | Null, length: Int): Slice[Write] =
     Check(length >= 0, "slice bounds")

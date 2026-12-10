@@ -98,4 +98,23 @@ class CTextSuite extends munit.FunSuite:
   test("Slice.length refuses a size past Int.MaxValue, naming it"):
     val sizes = List(Int.MaxValue.toLong + 1, 0x100000005L, -1L)
     assertEquals(sizes.map(n => Slice.length(n.toUSize)), sizes.map(n => Left(SliceError.TooLong(n))))
+  test("decodeLenient replaces what is not well-formed UTF-8 with U+FFFD"):
+    assertEquals(CText.decodeLenient(CTextStub.illFormed()), "a\uFFFDb")
+
+  test("decodeLenient decodes well-formed text as decode does"):
+    val t = CText.of("/srv/héllo €𝄞").toOption.get
+    assertEquals(Right(CText.decodeLenient(t.unsafePtr)), CText.decode(t.unsafePtr))
+
+  test("decodeLenient gives empty text for NULL"):
+    assertEquals(CText.decodeLenient(null), "") // scalafix:ok DisableSyntax.null
+
+  test("decodeLenient follows UTF8.decodeLenient on every 2-byte C string and every 3-byte one a lead byte begins"):
+    val buf = stackalloc[Byte](4)
+    def one(bytes: Array[Byte]): Unit =
+      bytes.indices.foreach(i => buf(i) = bytes(i))
+      buf(bytes.length) = 0.toByte
+      val ours = CText.decodeLenient(buf)
+      if ours != codec.UTF8.decodeLenient(Slice.of(bytes)) then fail(s"${bytes.mkString(",")} decodes to $ours")
+    for a <- 1 to 255; b <- 1 to 255 do one(Array(a.toByte, b.toByte))
+    for a <- 0xc0 to 0xff; b <- 1 to 255; c <- 1 to 255 do one(Array(a.toByte, b.toByte, c.toByte))
 end CTextSuite
