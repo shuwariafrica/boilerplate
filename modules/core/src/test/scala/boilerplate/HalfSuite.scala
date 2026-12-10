@@ -21,8 +21,12 @@
 package boilerplate
 
 import scala.compiletime.testing.typeCheckErrors
+import scala.concurrent.duration.*
 
 class HalfSuite extends munit.FunSuite:
+  // The two narrowing rows each walk all 2^32 Floats, which takes 35 s on the slowest CI runner.
+  override val munitTimeout: Duration = 10.minutes
+
   test("binary16 and bfloat16 at the values whose encodings are known"):
     assertEquals(Float16(1.0f).bits, 0x3c00.toShort)
     assertEquals(Float16.bits(0x3c00.toShort).toFloat, 1.0f)
