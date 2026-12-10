@@ -23,28 +23,28 @@ The modules are for Scala 3, Scala.js 1 and Scala Native 0.5; on the JVM they ne
 resolves the JVM, Scala.js or Scala Native artefact for the project it is in; in sbt 1, use `%%%` for Scala.js and Scala
 Native projects.
 
-```scala
-libraryDependencies += "africa.shuwari" %% "boilerplate"                % "0.16.0"
-libraryDependencies += "africa.shuwari" %% "boilerplate-effect"         % "0.16.0"
-libraryDependencies += "africa.shuwari" %% "boilerplate-fs2"            % "0.16.0"
-libraryDependencies += "africa.shuwari" %% "boilerplate-testkit"        % "0.16.0" % Test
-libraryDependencies += "africa.shuwari" %% "boilerplate-effect-testkit" % "0.16.0" % Test
+```scala sbt
+libraryDependencies += "africa.shuwari" %% "boilerplate"                % "0.17.0"
+libraryDependencies += "africa.shuwari" %% "boilerplate-effect"         % "0.17.0"
+libraryDependencies += "africa.shuwari" %% "boilerplate-fs2"            % "0.17.0"
+libraryDependencies += "africa.shuwari" %% "boilerplate-testkit"        % "0.17.0" % Test
+libraryDependencies += "africa.shuwari" %% "boilerplate-effect-testkit" % "0.17.0" % Test
 ```
 
 `boilerplate-native` is published as one NIR jar per OS and architecture, under a classifier such as
 `linux-x86_64`. A project built with [sbt-snx](https://github.com/shuwariafrica/sbt-snx) automatically resolves the
 jar for the target it builds:
 
-```scala
-SNX.dependencies += "africa.shuwari" %% "boilerplate-native" % "0.16.0" % NativeClassifier
+```scala sbt
+SNX.dependencies += "africa.shuwari" %% "boilerplate-native" % "0.17.0" % NativeClassifier
 ```
 
 A build without sbt-snx, such as one using the official sbt-scala-native plugin, appends the target's classifier:
 `linux-x86_64`, `linux-aarch_64`, `osx-aarch_64`, `windows-x86_64` or `windows-aarch_64`, the names
 [os-maven-plugin](https://github.com/trustin/os-maven-plugin) gives as `os.detected.classifier`.
 
-```scala
-libraryDependencies += ("africa.shuwari" %% "boilerplate-native" % "0.16.0").classifier("linux-x86_64")
+```scala sbt
+libraryDependencies += ("africa.shuwari" %% "boilerplate-native" % "0.17.0").classifier("linux-x86_64")
 ```
 
 ## A first program
@@ -87,7 +87,7 @@ def received(text: String): Either[OrderIdError, OrderId] = OrderId.of(text)
 - [Resources, wiring, retry and pools](https://dev.shuwari.africa/boilerplate/docs/resources.html) - `EffResource`, `Provider`, `RetryPolicy`, `Pool`.
 - [Streams](https://dev.shuwari.africa/boilerplate/docs/streams.html) - fs2 over the typed channel, and chunks as byte views.
 - [Test kits](https://dev.shuwari.africa/boilerplate/docs/testing.html) - codec laws, test-only construction, `Eff` law instances.
-- [API reference](https://dev.shuwari.africa/boilerplate/) - Scaladoc for the JVM modules, whose API every platform shares.
+- [API reference](https://dev.shuwari.africa/boilerplate/docs/api.html) - Scaladoc for each module on the JVM, Scala.js and Scala Native.
 
 ## Licence
 
