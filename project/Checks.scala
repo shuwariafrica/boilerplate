@@ -31,6 +31,8 @@ object Checks:
   private val reporter = ".github/scripts/report-checks.sh"
   // `release` is not among them: it is a copy of the organisation's common release script, fixed there.
   private val scripts = ".github/scripts"
+  // Tools CI puts on PATH, named as the command they stand in for, so without an extension.
+  private val tools = "project/scripts"
 
   private def stepName(c: Check): String = s"Check ${c.what}"
   private def stepRun(c: Check): String = s"""sbt --server "${c.command}""""
@@ -48,8 +50,10 @@ object Checks:
     },
     LocalRootProject / checkScripts := Def.uncached {
       val root = (LocalRootProject / baseDirectory).value
-      val files = IO.listFiles(root / scripts).filter(_.getName.endsWith(".sh")).map(_.getAbsolutePath).sorted.toList
-      if files.isEmpty then sys.error(s"no scripts under $scripts")
+      val ci = IO.listFiles(root / scripts).filter(_.getName.endsWith(".sh")).toList
+      val stand = Path.allSubpaths(root / tools).collect { case (f, _) if f.isFile => f }.toList
+      if ci.isEmpty then sys.error(s"no scripts under $scripts")
+      val files = (ci ++ stand).map(_.getAbsolutePath).sorted
       val failed = List(List("shellcheck"), List("shfmt", "-d")).flatMap { tool =>
         val code =
           try scala.sys.process.Process(tool ++ files, root).!

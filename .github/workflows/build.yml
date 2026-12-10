@@ -171,6 +171,12 @@ jobs:
           java-version: ${{ env.JDK_RELEASE }}
           check-latest: true
 
+      # setup-sbt unpacks sbt with unzip when its cache is cold, and Windows images ship 7-Zip, not unzip.
+      - name: Provide unzip for setup-sbt
+        if: runner.os == 'Windows'
+        shell: bash
+        run: command -v unzip >/dev/null || cygpath -w "${GITHUB_WORKSPACE}/project/scripts/windows" >>"${GITHUB_PATH}"
+
       - name: Set up sbt
         uses: sbt/setup-sbt@7e114eae4f32ec3f93c851c2793376a77f384409 # v1.5.15
 
